@@ -14,6 +14,7 @@ import 'skeleton_painter.dart';
 /// Full session replay stage: real video + skeleton + speed + frame step.
 class SessionVideoStage extends StatefulWidget {
   final String assetPath;
+  final String? networkUrl;
   final Map<String, Keypoint> keypoints;
   final PoseData? poseData;
   final String title;
@@ -24,7 +25,8 @@ class SessionVideoStage extends StatefulWidget {
 
   const SessionVideoStage({
     super.key,
-    required this.assetPath,
+    this.assetPath = '',
+    this.networkUrl,
     this.keypoints = const {},
     this.poseData,
     this.title = '',
@@ -74,6 +76,15 @@ class _SessionVideoStageState extends State<SessionVideoStage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _boot());
   }
 
+  @override
+  void didUpdateWidget(covariant SessionVideoStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.networkUrl != widget.networkUrl ||
+        oldWidget.assetPath != widget.assetPath) {
+      _boot();
+    }
+  }
+
   Future<File> _materializeAsset(String assetPath) async {
     final bytes = await rootBundle.load(assetPath);
     final dir = await getTemporaryDirectory();
@@ -94,8 +105,42 @@ class _SessionVideoStageState extends State<SessionVideoStage> {
       _ready = false;
     });
 
-    await _controller?.dispose();
+    final oldController = _controller;
     _controller = null;
+    oldController?.removeListener(_onTick);
+    await oldController?.dispose();
+
+    final remoteUrl = widget.networkUrl?.trim();
+    if (remoteUrl != null && remoteUrl.isNotEmpty) {
+      try {
+        final controller = VideoPlayerController.networkUrl(Uri.parse(remoteUrl));
+        _controller = controller;
+        controller.addListener(_onTick);
+
+        await controller.initialize();
+        await controller.setLooping(true);
+        await controller.setPlaybackSpeed(_speed);
+        await controller.setVolume(1);
+        await controller.play();
+
+        if (!mounted) return;
+        setState(() {
+          _ready = true;
+          _playing = true;
+          _loading = false;
+          _error = null;
+        });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _ready = false;
+          _playing = false;
+          _loading = false;
+          _error = 'Unable to play video from server. Tap RETRY or refresh the link.';
+        });
+      }
+      return;
+    }
 
     try {
       // File path avoids Android getLookupKeyForAsset pigeon channel failures.

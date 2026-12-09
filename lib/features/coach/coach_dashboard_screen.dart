@@ -1,8 +1,8 @@
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/network/api_service.dart';
+import '../../core/network/review_api.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/cyber_glass_backdrop.dart';
 import '../../core/widgets/hexgen_badge.dart';
@@ -11,9 +11,8 @@ import '../../core/widgets/hexgen_card.dart';
 import '../../services/demo_state.dart';
 import 'add_player_sheet.dart';
 import 'coach_athlete_sessions_screen.dart';
-import 'coach_feedback_screen.dart';
-import 'coach_feedback_studio_screen.dart';
 import 'coach_login_screen.dart';
+import 'coach_review_reply_screen.dart';
 import 'create_squad_sheet.dart';
 import 'dispatch_drill_sheet.dart';
 
@@ -22,6 +21,7 @@ class CoachDashboardScreen extends StatefulWidget {
   final String academyName;
   final String coachId;
   final int initialIndex;
+  final ReviewApi? reviewApi;
 
   const CoachDashboardScreen({
     super.key,
@@ -29,6 +29,7 @@ class CoachDashboardScreen extends StatefulWidget {
     this.academyName = 'HexGen Sports Academy',
     this.coachId = 'CH-4092',
     this.initialIndex = 0,
+    this.reviewApi,
   });
 
   @override
@@ -37,6 +38,13 @@ class CoachDashboardScreen extends StatefulWidget {
 
 class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
   final DemoState _demoState = DemoState();
+  late final ReviewApi _reviewApi;
+  late final bool _ownsReviewApi;
+  List<CoachReviewRequest> _reviewRequests = [];
+  bool _loadingReviews = false;
+  String? _reviewError;
+  int _reviewLoadVersion = 0;
+
   late int _currentIndex;
 
   // Requests page sub-toggle: 0 = Pending Queue, 1 = Submitted Reviews
@@ -57,7 +65,12 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
   void initState() {
     super.initState();
     _currentIndex = widget.initialIndex;
+    _ownsReviewApi = widget.reviewApi == null;
+    _reviewApi = widget.reviewApi ?? ReviewApi();
     _demoState.addListener(_onStateChanged);
+    if (_reviewApi.isConfigured) {
+      _loadReviewRequests();
+    }
   }
 
   void _onStateChanged() {
@@ -66,9 +79,47 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
 
   @override
   void dispose() {
+    _reviewLoadVersion++;
+    if (_ownsReviewApi) {
+      _reviewApi.dispose();
+    }
     _demoState.removeListener(_onStateChanged);
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadReviewRequests({bool isPostReplyRefresh = false}) async {
+    final version = ++_reviewLoadVersion;
+    if (mounted) {
+      setState(() {
+        _loadingReviews = true;
+        if (!isPostReplyRefresh) _reviewError = null;
+      });
+    }
+    try {
+      final requests = await _reviewApi.fetchRequests();
+      if (!mounted || version != _reviewLoadVersion) return;
+      setState(() {
+        _reviewRequests = requests;
+        _loadingReviews = false;
+        _reviewError = null;
+      });
+    } catch (error) {
+      if (!mounted || version != _reviewLoadVersion) return;
+      setState(() {
+        _loadingReviews = false;
+        _reviewError = error.toString();
+      });
+      if (isPostReplyRefresh) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Feedback sent, but queue refresh failed: $error'),
+            backgroundColor: const Color(0xFFD97706),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
   }
 
   void _openAddPlayerSheet() {
@@ -108,27 +159,26 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     );
   }
 
-  void _openRequestFeedbackStudio(PlayerReviewRequest req) {
-    Navigator.push(
+  Future<void> _openRequestFeedbackStudio(CoachReviewRequest req) async {
+    final submitted = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (context) => CoachFeedbackStudioScreen(
-          requestId: req.id,
-          athleteId: req.athleteId,
-          athleteName: req.athleteName,
-          sessionTitle: req.sessionTitle,
-          ballTitle: req.ballTitle,
-          metrics: {
-            'speed': req.speed,
-            'line': req.line,
-            'length': req.length,
-            'swing': req.swing,
-          },
-          aiAlert: req.aiAlert,
-          aiSuggestions: req.aiSuggestions,
+        builder: (context) => CoachReviewReplyScreen(
+          request: req,
+          api: _reviewApi,
         ),
       ),
     );
+    if (submitted == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Feedback sent to ${req.playerName}!'),
+          backgroundColor: AppTheme.navyBlue,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      await _loadReviewRequests(isPostReplyRefresh: true);
+    }
   }
 
   void _openAthleteSessions(AthleteModel athlete) {
@@ -288,185 +338,325 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // PAGE 0: REQUESTS & REVIEWS (Matching SessionsTab Aesthetics)
+  // PAGE 0: REQUESTS & REVIEWS (Live ReviewApi Integration)
   // ═══════════════════════════════════════════════════════════════════════════
   Widget _buildRequestsPage() {
-    final pendingRequests = _demoState.playerRequests;
-    final submittedReviews = _demoState.allReviews;
+    final pendingRequests =
+        _reviewRequests.where((r) => r.isPending).toList();
+    final submittedReviews =
+        _reviewRequests.where((r) => r.isPublished).toList();
 
-    return ListView(
-      physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
-      children: [
-        // ── 1. Top Segmented Selector (Matching SessionsTab) ─────────────────
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(23),
-            child: BackdropFilter(
-              filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: Container(
-                height: 46,
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.65),
-                  borderRadius: BorderRadius.circular(23),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.2),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF1C3E78).withValues(alpha: 0.06),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() => _requestsSubTab = 0),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          decoration: BoxDecoration(
-                            gradient: _requestsSubTab == 0 ? AppTheme.primaryCtaGradient : null,
-                            borderRadius: BorderRadius.circular(20),
-                            boxShadow: _requestsSubTab == 0
-                                ? [
-                                    BoxShadow(
-                                      color: AppTheme.electricBlue.withValues(alpha: 0.35),
-                                      blurRadius: 8,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                          child: Center(
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  Icons.pending_actions_rounded,
-                                  size: 15,
-                                  color: _requestsSubTab == 0 ? Colors.white : AppTheme.navyBlue,
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  'PENDING QUEUE (${pendingRequests.length})',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: 0.3,
-                                    color: _requestsSubTab == 0 ? Colors.white : AppTheme.navyBlue,
-                                    fontFamily: 'Roboto',
+    return RefreshIndicator(
+      onRefresh: () => _loadReviewRequests(),
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+        children: [
+          // ── 1. Top Segmented Selector (Matching SessionsTab) ─────────────────
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(23),
+              child: BackdropFilter(
+                filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: Container(
+                  height: 46,
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(23),
+                    border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.85), width: 1.2),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF1C3E78).withValues(alpha: 0.06),
+                        blurRadius: 10,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: () => setState(() => _requestsSubTab = 0),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            decoration: BoxDecoration(
+                              gradient: _requestsSubTab == 0
+                                  ? AppTheme.primaryCtaGradient
+                                  : null,
+                              borderRadius: BorderRadius.circular(20),
+                              boxShadow: _requestsSubTab == 0
+                                  ? [
+                                      BoxShadow(
+                                        color: AppTheme.electricBlue
+                                            .withValues(alpha: 0.35),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 2),
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: Center(
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.pending_actions_rounded,
+                                    size: 15,
+                                    color: _requestsSubTab == 0
+                                        ? Colors.white
+                                        : AppTheme.navyBlue,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'PENDING QUEUE (${pendingRequests.length})',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.3,
+                                      color: _requestsSubTab == 0
+                                          ? Colors.white
+                                          : AppTheme.navyBlue,
+                                      fontFamily: 'Roboto',
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() => _requestsSubTab = 1),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          decoration: BoxDecoration(
-                            gradient: _requestsSubTab == 1 ? AppTheme.primaryCtaGradient : null,
-                            borderRadius: BorderRadius.circular(20),
-                            boxShadow: _requestsSubTab == 1
-                                ? [
-                                    BoxShadow(
-                                      color: AppTheme.electricBlue.withValues(alpha: 0.35),
-                                      blurRadius: 8,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                          child: Center(
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  Icons.history_rounded,
-                                  size: 15,
-                                  color: _requestsSubTab == 1 ? Colors.white : AppTheme.navyBlue,
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  'SUBMITTED (${submittedReviews.length})',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: 0.3,
-                                    color: _requestsSubTab == 1 ? Colors.white : AppTheme.navyBlue,
-                                    fontFamily: 'Roboto',
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: () => setState(() => _requestsSubTab = 1),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            decoration: BoxDecoration(
+                              gradient: _requestsSubTab == 1
+                                  ? AppTheme.primaryCtaGradient
+                                  : null,
+                              borderRadius: BorderRadius.circular(20),
+                              boxShadow: _requestsSubTab == 1
+                                  ? [
+                                      BoxShadow(
+                                        color: AppTheme.electricBlue
+                                            .withValues(alpha: 0.35),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 2),
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: Center(
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.history_rounded,
+                                    size: 15,
+                                    color: _requestsSubTab == 1
+                                        ? Colors.white
+                                        : AppTheme.navyBlue,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'SUBMITTED (${submittedReviews.length})',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.3,
+                                      color: _requestsSubTab == 1
+                                          ? Colors.white
+                                          : AppTheme.navyBlue,
+                                      fontFamily: 'Roboto',
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+          // ── 2. Live AI HUD Banner ────────────────────────────────────────────
+          _buildCoachLiveHudBanner(pendingRequests),
+          const SizedBox(height: 12),
+
+          // ── 3. Telemetry KPI Snapshot Bar ────────────────────────────────────
+          _buildCoachTelemetryKpiBar(
+            pending: pendingRequests.length,
+            reviewed: submittedReviews.length,
+            athletes: _demoState.athletes.length,
+          ),
+          const SizedBox(height: 8),
+
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                _reviewApi.isConfigured
+                    ? 'COACH QUEUE • LIVE SYNC'
+                    : 'DEMO REVIEW CONFIG REQUIRED',
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.slateBlue,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _loadingReviews ? null : () => _loadReviewRequests(),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text(
+                  'REFRESH',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+
+          if (!_reviewApi.isConfigured)
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: HexgenCard(
+                borderColor: const Color(0xFFFDE68A),
+                backgroundColor: const Color(0xFFFFFBEB),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: const [
+                    Row(
+                      children: [
+                        Icon(Icons.info_outline_rounded,
+                            size: 16, color: Color(0xFFD97706)),
+                        SizedBox(width: 8),
+                        Text(
+                          'Configure Live Review API',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF92400E),
+                          ),
+                        ),
+                      ],
+                    ),
+                    SizedBox(height: 6),
+                    Text(
+                      'Run with --dart-define=REVIEW_COACH_UUID=<uuid>, --dart-define=REVIEW_DEMO_KEY=<key>, and --dart-define=REVIEW_API_BASE_URL=<backend-url> to load live player requests.',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: Color(0xFF92400E),
+                        height: 1.35,
                       ),
                     ),
                   ],
                 ),
               ),
             ),
-          ),
-        ),
 
-        // ── 2. Live AI HUD Banner (Matching SessionsTab) ─────────────────────
-        _buildCoachLiveHudBanner(),
-        const SizedBox(height: 12),
+          if (_reviewError != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: HexgenCard(
+                borderColor: const Color(0xFFFECACA),
+                backgroundColor: const Color(0xFFFEF2F2),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: const [
+                        Icon(Icons.error_outline_rounded,
+                            size: 16, color: Color(0xFFEF4444)),
+                        SizedBox(width: 8),
+                        Text(
+                          'Unable to Load Queue',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF991B1B),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _reviewError!,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: Color(0xFF7F1D1D),
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      onPressed:
+                          _loadingReviews ? null : () => _loadReviewRequests(),
+                      icon: const Icon(Icons.refresh_rounded, size: 15),
+                      label: const Text('RETRY',
+                          style: TextStyle(fontWeight: FontWeight.w800)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
 
-        // ── 3. Telemetry KPI Snapshot Bar (Matching SessionsTab) ────────────
-        _buildCoachTelemetryKpiBar(
-          pending: pendingRequests.length,
-          reviewed: submittedReviews.length,
-          athletes: _demoState.athletes.length,
-        ),
-        const SizedBox(height: 14),
-
-        // ── 4. Main Queue or History Content ─────────────────────────────────
-        if (_requestsSubTab == 0) ...[
-          if (pendingRequests.isEmpty)
-            _buildEmptyState(
-              icon: Icons.done_all_rounded,
-              title: 'Review Queue Clear!',
-              subtitle: 'All athlete deliveries have been reviewed with pose feedback.',
-              color: const Color(0xFF10B981),
+          // ── 4. Main Queue or History Content ─────────────────────────────────
+          if (_loadingReviews && _reviewRequests.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 32),
+              child: Center(
+                child: CircularProgressIndicator(color: AppTheme.electricBlue),
+              ),
             )
-          else
-            ...pendingRequests.asMap().entries.map((entry) {
-              return _buildHighClarityRequestCard(entry.key, entry.value);
-            }),
-        ] else ...[
-          if (submittedReviews.isEmpty)
-            _buildEmptyState(
-              icon: Icons.rate_review_outlined,
-              title: 'No Reviews Submitted Yet',
-              subtitle: 'Feedbacks and drill prescriptions you publish will appear here.',
-              color: AppTheme.electricBlue,
-            )
-          else
-            ...submittedReviews.asMap().entries.map((entry) {
-              return _buildHighClaritySubmittedCard(entry.key, entry.value);
-            }),
+          else if (_requestsSubTab == 0) ...[
+            if (pendingRequests.isEmpty)
+              _buildEmptyState(
+                icon: Icons.done_all_rounded,
+                title: 'Review Queue Clear!',
+                subtitle: _reviewApi.isConfigured
+                    ? 'No pending player requests for this coach right now.'
+                    : 'Connect REVIEW_COACH_UUID and REVIEW_DEMO_KEY to fetch live requests.',
+                color: const Color(0xFF10B981),
+              )
+            else
+              ...pendingRequests.asMap().entries.map((entry) {
+                return _buildLiveReviewRequestCard(entry.key, entry.value);
+              }),
+          ] else ...[
+            if (submittedReviews.isEmpty)
+              _buildEmptyState(
+                icon: Icons.rate_review_outlined,
+                title: 'No Reviews Submitted Yet',
+                subtitle:
+                    'Feedbacks you publish to player requests will appear here.',
+                color: AppTheme.electricBlue,
+              )
+            else
+              ...submittedReviews.asMap().entries.map((entry) {
+                return _buildLiveSubmittedReviewCard(entry.key, entry.value);
+              }),
+          ],
+
+          const SizedBox(height: 14),
+
+          // ── 5. Today's Net Coaching Schedule ─────────────────────────────────
+          _buildTodayScheduleSection(),
         ],
-
-        const SizedBox(height: 14),
-
-        // ── 5. Today's Net Coaching Schedule ─────────────────────────────────
-        _buildTodayScheduleSection(),
-      ],
+      ),
     );
   }
 
-  // ── Quick Live Session HUD Action Banner (Player-Aware & High Clarity) ────
-  Widget _buildCoachLiveHudBanner() {
-    final pendingRequests = _demoState.playerRequests;
+  // ── Quick Live Session HUD Action Banner ───────────────────────────────────
+  Widget _buildCoachLiveHudBanner(List<CoachReviewRequest> pendingRequests) {
     final hasPending = pendingRequests.isNotEmpty;
     final nextReq = hasPending ? pendingRequests.first : null;
 
@@ -474,13 +664,15 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
         ? '⚡ NEXT UP IN QUEUE • ${pendingRequests.length} PENDING'
         : '✓ ALL REVIEWS COMPLETED';
     final titleText = hasPending
-        ? '${nextReq!.athleteName} (${nextReq.ballTitle})'
+        ? '${nextReq!.playerName} • ${nextReq.topic}'
         : 'Review Queue Clear';
     final subtitleText = hasPending
-        ? '${nextReq!.speed} • ${nextReq.academy}'
+        ? (nextReq!.location.isNotEmpty
+            ? nextReq.location
+            : nextReq.question)
         : 'All athlete submissions reviewed.';
     final buttonText = hasPending
-        ? 'Review ${nextReq!.athleteName.split(" ").first} ⚡'
+        ? 'Review ${nextReq!.playerName.split(" ").first} ⚡'
         : 'Browse Athletes ⚡';
 
     return Container(
@@ -587,21 +779,15 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: 0.2),
               shape: BoxShape.circle,
-              border: Border.all(color: Colors.white.withValues(alpha: 0.4), width: 1.5),
+              border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.4), width: 1.5),
             ),
-            child: hasPending && nextReq != null
-                ? ClipOval(
-                    child: Image.network(
-                      nextReq.avatar,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) => const Center(
-                        child: Text('🏏', style: TextStyle(fontSize: 34)),
-                      ),
-                    ),
-                  )
-                : const Center(
-                    child: Text('🏆', style: TextStyle(fontSize: 36)),
-                  ),
+            child: Center(
+              child: Text(
+                hasPending ? '🏏' : '🏆',
+                style: const TextStyle(fontSize: 34),
+              ),
+            ),
           ),
         ],
       ),
@@ -685,8 +871,8 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     );
   }
 
-  // ── High Clarity Request Card (Exact Style of HexgenCard in SessionsTab) ──
-  Widget _buildHighClarityRequestCard(int index, PlayerReviewRequest req) {
+  // ── Live Review Request Card ──────────────────────────────────────────────
+  Widget _buildLiveReviewRequestCard(int index, CoachReviewRequest req) {
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       child: HexgenCard(
@@ -695,30 +881,49 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top Badge Row
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 HexgenBadge(
-                  label: req.athleteId,
+                  label: 'PLAYER #${req.playerId}',
                   variant: HexgenBadgeVariant.primary,
                   fontSize: 9,
                 ),
-                HexgenBadge(
-                  label: 'ACTION REQUIRED',
-                  variant: HexgenBadgeVariant.volt,
-                  fontSize: 8.5,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (req.hasVideo) ...[
+                      const HexgenBadge(
+                        label: 'VIDEO ATTACHED',
+                        variant: HexgenBadgeVariant.gold,
+                        fontSize: 8.5,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    const HexgenBadge(
+                      label: 'ACTION REQUIRED',
+                      variant: HexgenBadgeVariant.volt,
+                      fontSize: 8.5,
+                    ),
+                  ],
                 ),
               ],
             ),
             const SizedBox(height: 10),
-
-            // Athlete Header
             Row(
               children: [
                 CircleAvatar(
                   radius: 18,
-                  backgroundImage: NetworkImage(req.avatar),
+                  backgroundColor: AppTheme.iceBlue,
+                  child: Text(
+                    req.playerName.isNotEmpty
+                        ? req.playerName[0].toUpperCase()
+                        : 'P',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      color: AppTheme.electricBlue,
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -726,7 +931,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        req.athleteName,
+                        req.playerName,
                         style: const TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w900,
@@ -734,26 +939,25 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                           fontFamily: 'Roboto',
                         ),
                       ),
-                      Text(
-                        '${req.academy} • ${req.location}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppTheme.slateBlue,
-                          fontWeight: FontWeight.w500,
+                      if (req.location.isNotEmpty)
+                        Text(
+                          req.location,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppTheme.electricBlue,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 10),
-
-            // Delivery Title
             Text(
-              req.ballTitle,
+              req.topic,
               style: const TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w900,
@@ -763,89 +967,18 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              '${req.time} • ${req.lane}',
+              req.question,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                fontSize: 11,
+                fontSize: 12,
                 color: AppTheme.slateBlue,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 10),
-
-            // AI Telemetry Snapshot Badges (Like in SessionsTab)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: AppTheme.iceBlue,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0xFFD6E8FD)),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.speed_rounded, size: 14, color: AppTheme.electricBlue),
-                      const SizedBox(width: 4),
-                      Text(
-                        req.speed,
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      const Icon(Icons.straighten_rounded, size: 13, color: Color(0xFF10B981)),
-                      const SizedBox(width: 4),
-                      Text(
-                        req.length,
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppTheme.navyBlue),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      const Icon(Icons.trending_up_rounded, size: 13, color: Color(0xFFF59E0B)),
-                      const SizedBox(width: 4),
-                      Text(
-                        req.swing,
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppTheme.navyBlue),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-
-            // AI Suggestion Box
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFEF3C7).withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFFDE68A)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.auto_awesome_rounded, size: 13, color: Color(0xFFD97706)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      req.aiAlert,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
-                    ),
-                  ),
-                ],
+                height: 1.35,
               ),
             ),
             const SizedBox(height: 12),
-
-            // CTA Button
             HexgenButton(
-              text: 'START REVIEW ⚡',
+              text: req.hasVideo ? 'WATCH VIDEO & REVIEW ⚡' : 'START REVIEW ⚡',
               icon: Icons.play_circle_fill_rounded,
               height: 38,
               fontSize: 11,
@@ -857,19 +990,10 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     );
   }
 
-  // ── High Clarity Submitted Card (Shows Published Feedbacks) ────────────────
-  Widget _buildHighClaritySubmittedCard(int index, Map<String, dynamic> rev) {
-    final athleteName = rev['athleteName'] ?? 'Athlete';
-    final athleteId = rev['athleteId'] ?? 'HX-9821';
-    final ballTitle = rev['ball'] ?? rev['session'] ?? 'Delivery Review';
-    final rating = rev['rating'] ?? '4.9';
-    final date = rev['date'] ?? 'TODAY';
-    final focus = rev['focus'] ?? 'Maintain leading elbow elevation.';
-    final drill = rev['drill'] ?? '6 Slow Shadow Drives';
-    final voiceNote = rev['voiceNote'];
-    final refImage = rev['referenceImage'];
-    final snappedBytes = rev['snappedBytes'] as Uint8List?;
-    final referenceBytes = rev['referenceBytes'] as Uint8List?;
+  // ── Live Submitted Review Card ─────────────────────────────────────────────
+  Widget _buildLiveSubmittedReviewCard(int index, CoachReviewRequest req) {
+    final focusText = (req.focus ?? '').trim();
+    final drillText = (req.drill ?? '').trim();
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -883,19 +1007,31 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 HexgenBadge(
-                  label: athleteId,
+                  label: 'PLAYER #${req.playerId}',
                   variant: HexgenBadgeVariant.primary,
                   fontSize: 9,
                 ),
-                HexgenBadge(
-                  label: 'PUBLISHED',
-                  variant: HexgenBadgeVariant.gold,
-                  fontSize: 8.5,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (req.hasVideo) ...[
+                      const HexgenBadge(
+                        label: 'VIDEO',
+                        variant: HexgenBadgeVariant.primary,
+                        fontSize: 8.5,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    const HexgenBadge(
+                      label: 'PUBLISHED',
+                      variant: HexgenBadgeVariant.gold,
+                      fontSize: 8.5,
+                    ),
+                  ],
                 ),
               ],
             ),
             const SizedBox(height: 10),
-
             Row(
               children: [
                 Container(
@@ -905,7 +1041,11 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                     color: const Color(0xFF10B981).withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(Icons.task_alt_rounded, color: Color(0xFF10B981), size: 20),
+                  child: const Icon(
+                    Icons.task_alt_rounded,
+                    color: Color(0xFF10B981),
+                    size: 20,
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -913,207 +1053,105 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        athleteName,
-                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
+                        req.playerName,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w900,
+                          color: AppTheme.navyBlue,
+                        ),
                       ),
                       Text(
-                        '$date • $ballTitle',
-                        style: const TextStyle(fontSize: 11, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
+                        req.location.isNotEmpty
+                            ? '${req.topic} • ${req.location}'
+                            : req.topic,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppTheme.slateBlue,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ],
                   ),
                 ),
-                Row(
+              ],
+            ),
+            if (focusText.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0FDF4),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF86EFAC)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.star_rounded, color: Color(0xFFF59E0B), size: 16),
-                    const SizedBox(width: 2),
-                    Text(
-                      rating,
-                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
+                    const Icon(
+                      Icons.format_quote_rounded,
+                      size: 15,
+                      color: Color(0xFF10B981),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        focusText,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF065F46),
+                          height: 1.3,
+                        ),
+                      ),
                     ),
                   ],
                 ),
-              ],
-            ),
-            const SizedBox(height: 10),
-
-            // Focus Quote Box
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF0FDF4),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0xFF86EFAC)),
               ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(Icons.format_quote_rounded, size: 15, color: Color(0xFF10B981)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      focus,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF065F46), height: 1.3),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-
-            // Badges row
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppTheme.iceBlue,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.fitness_center_rounded, size: 11, color: AppTheme.electricBlue),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          drill,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.electricBlue),
-                        ),
-                      ),
-                    ],
-                  ),
+            ],
+            if (drillText.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppTheme.iceBlue,
+                  borderRadius: BorderRadius.circular(6),
                 ),
-                if (voiceNote != null)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFECFDF5),
-                      borderRadius: BorderRadius.circular(6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.fitness_center_rounded,
+                      size: 11,
+                      color: AppTheme.electricBlue,
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.mic_rounded, size: 11, color: Color(0xFF10B981)),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Audio Memo ($voiceNote)',
-                          style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: Color(0xFF065F46)),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (refImage != null)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEFF6FF),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.image_rounded, size: 11, color: AppTheme.electricBlue),
-                        SizedBox(width: 4),
-                        Text(
-                          'Reference Attached',
-                          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.electricBlue),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-            if (snappedBytes != null || referenceBytes != null) ...[
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  if (snappedBytes != null)
-                    Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Stack(
-                          children: [
-                            Image.memory(
-                              snappedBytes,
-                              height: 70,
-                              width: double.infinity,
-                              fit: BoxFit.cover,
-                            ),
-                            Positioned(
-                              bottom: 4,
-                              left: 4,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.75),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: const Text(
-                                  '⚡ SNAPPED FRAME',
-                                  style: TextStyle(fontSize: 7.5, fontWeight: FontWeight.w800, color: Colors.white),
-                                ),
-                              ),
-                            ),
-                          ],
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        drillText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.electricBlue,
                         ),
                       ),
                     ),
-                  if (snappedBytes != null && referenceBytes != null)
-                    const SizedBox(width: 8),
-                  if (referenceBytes != null)
-                    Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Stack(
-                          children: [
-                            Image.memory(
-                              referenceBytes,
-                              height: 70,
-                              width: double.infinity,
-                              fit: BoxFit.cover,
-                            ),
-                            Positioned(
-                              bottom: 4,
-                              left: 4,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.75),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: const Text(
-                                  '📁 PRO REFERENCE',
-                                  style: TextStyle(fontSize: 7.5, fontWeight: FontWeight.w800, color: Colors.white),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ],
             const SizedBox(height: 12),
-
             HexgenButton(
-              text: 'VIEW FULL REPORT & BIOMECHANICAL WAGON',
+              text: 'VIEW PUBLISHED FEEDBACK',
               isOutlined: true,
               height: 38,
               fontSize: 10.5,
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (context) => const CoachFeedbackScreen()),
-                );
-              },
+              onPressed: () => _openRequestFeedbackStudio(req),
             ),
           ],
         ),
