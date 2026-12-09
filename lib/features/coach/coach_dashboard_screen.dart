@@ -11,8 +11,8 @@ import '../../core/widgets/hexgen_card.dart';
 import '../../services/demo_state.dart';
 import 'add_player_sheet.dart';
 import 'coach_athlete_sessions_screen.dart';
+import 'coach_feedback_studio_screen.dart';
 import 'coach_login_screen.dart';
-import 'coach_review_reply_screen.dart';
 import 'create_squad_sheet.dart';
 import 'dispatch_drill_sheet.dart';
 
@@ -22,6 +22,8 @@ class CoachDashboardScreen extends StatefulWidget {
   final String coachId;
   final int initialIndex;
   final ReviewApi? reviewApi;
+  final Widget Function(BuildContext context, ReviewVideoPlayback playback)?
+      studioVideoPlayerBuilder;
 
   const CoachDashboardScreen({
     super.key,
@@ -30,6 +32,7 @@ class CoachDashboardScreen extends StatefulWidget {
     this.coachId = 'CH-4092',
     this.initialIndex = 0,
     this.reviewApi,
+    this.studioVideoPlayerBuilder,
   });
 
   @override
@@ -163,9 +166,18 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     final submitted = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (context) => CoachReviewReplyScreen(
-          request: req,
-          api: _reviewApi,
+        builder: (context) => CoachFeedbackStudioScreen(
+          requestId: req.id,
+          athleteId: 'PLAYER #${req.playerId}',
+          athleteName: req.playerName,
+          sessionTitle: req.location.isNotEmpty ? req.location : 'Review Request',
+          ballTitle: req.topic,
+          metrics: const {},
+          aiAlert: '',
+          aiSuggestions: const [],
+          liveRequest: req,
+          reviewApi: _reviewApi,
+          videoPlayerBuilder: widget.studioVideoPlayerBuilder,
         ),
       ),
     );

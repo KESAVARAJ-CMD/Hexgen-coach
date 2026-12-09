@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hexgen_booking/core/network/review_api.dart';
 import 'package:hexgen_booking/features/coach/coach_dashboard_screen.dart';
-import 'package:hexgen_booking/features/coach/coach_review_reply_screen.dart';
+import 'package:hexgen_booking/features/coach/coach_feedback_studio_screen.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -29,9 +29,9 @@ void main() {
               {
                 'id': _testRequestId,
                 'player_id': 123,
-                'player_name': 'Arjun Kumar',
+                'player_name': 'Seenu',
                 'coach_id': _testCoachUuid,
-                'coach_name': 'Coach Madhu',
+                'coach_name': 'Kavin',
                 'topic': 'Footwork',
                 'question': 'How can I improve my balance?',
                 'session_id': 456,
@@ -88,7 +88,7 @@ void main() {
 
     final requests = await api.fetchRequests();
     expect(requests, hasLength(1));
-    expect(requests.first.playerName, 'Arjun Kumar');
+    expect(requests.first.playerName, 'Seenu');
     expect(requests.first.hasVideo, isTrue);
     expect(requests.first.location, 'Session 456 • Over 1 • Ball 2');
 
@@ -147,11 +147,12 @@ void main() {
     );
   });
 
-  testWidgets('CoachDashboardScreen loads live requests and CoachReviewReplyScreen submits reply', (
+  testWidgets('CoachDashboardScreen opens full CoachFeedbackStudioScreen with real data and submits reply', (
     WidgetTester tester,
   ) async {
     SharedPreferences.setMockInitialValues({'is_logged_in': true});
     var status = 'pending';
+    Map<String, dynamic>? postedPayload;
 
     final mockClient = MockClient((http.Request request) async {
       if (request.method == 'GET' &&
@@ -161,10 +162,10 @@ void main() {
             'items': [
               {
                 'id': _testRequestId,
-                'player_id': 123,
-                'player_name': 'Arjun Kumar',
+                'player_id': 1,
+                'player_name': 'Seenu',
                 'coach_id': _testCoachUuid,
-                'coach_name': 'Coach Madhu',
+                'coach_name': 'Kavin',
                 'topic': 'Footwork',
                 'question': 'How can I improve my balance?',
                 'session_id': 456,
@@ -172,10 +173,10 @@ void main() {
                 'ball_number': 2,
                 'video_path': null,
                 'status': status,
-                'strength': status == 'published' ? 'Good balance' : null,
-                'focus': status == 'published' ? 'Keep your head steady' : null,
-                'notes': null,
-                'drill': status == 'published' ? 'Shadow drives' : null,
+                'strength': status == 'published' ? (postedPayload?['strength']) : null,
+                'focus': status == 'published' ? (postedPayload?['focus']) : null,
+                'notes': status == 'published' ? (postedPayload?['notes']) : null,
+                'drill': status == 'published' ? (postedPayload?['drill']) : null,
                 'created_at': '2026-12-09T10:00:00Z',
                 'reviewed_at': null,
               },
@@ -186,6 +187,7 @@ void main() {
       }
       if (request.method == 'POST' &&
           request.url.path == '/api/v1/coach/review-requests/$_testRequestId/reply') {
+        postedPayload = jsonDecode(request.body) as Map<String, dynamic>;
         status = 'published';
         return http.Response(jsonEncode({'id': _testRequestId, 'status': 'published'}), 200);
       }
@@ -210,7 +212,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('PENDING QUEUE (1)'), findsOneWidget);
-    expect(find.text('Arjun Kumar'), findsOneWidget);
+    expect(find.text('Seenu'), findsOneWidget);
     expect(find.text('Footwork'), findsOneWidget);
 
     final startReviewFinder = find.text('START REVIEW ⚡');
@@ -223,22 +225,60 @@ void main() {
     await tester.tap(startReviewFinder);
     await tester.pumpAndSettle();
 
-    expect(find.byType(CoachReviewReplyScreen), findsOneWidget);
+    expect(find.byType(CoachFeedbackStudioScreen), findsOneWidget);
+    expect(find.text('Target: Seenu • PLAYER #1'), findsOneWidget);
+    expect(find.text('NO SESSION VIDEO ATTACHED'), findsOneWidget);
+    expect(find.text('BIOMECHANICAL FORM CHECKLIST'), findsOneWidget);
+    expect(find.text('0/6 ALIGNED • 0%'), findsOneWidget);
+
+    // Ensure no hardcoded mock demo data leaked into the live studio view.
+    expect(find.text('112 km/h'), findsNothing);
+    expect(find.text('AI POSE TELEMETRY SUGGESTIONS'), findsNothing);
+    expect(find.textContaining('Arjun Kumar'), findsNothing);
+
+    final focusFieldFinder = find.widgetWithText(
+      TextField,
+      'Primary focus & correction (required)...',
+    );
+    await tester.scrollUntilVisible(
+      focusFieldFinder,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'Focus (required)'),
-      'Keep your head steady',
+      find.widgetWithText(TextField, 'Key strength observed in player technique...'),
+      'Quick front-foot trigger',
     );
     await tester.enterText(
-      find.widgetWithText(TextField, 'Recommended drill'),
-      'Shadow drives',
+      focusFieldFinder,
+      'Keep your head still over the ball',
     );
+
+    final drillFieldFinder = find.widgetWithText(
+      TextField,
+      'Enter custom drill or reps (e.g., 3x20 shadow footwork steps)...',
+    );
+    await tester.scrollUntilVisible(
+      drillFieldFinder,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(drillFieldFinder, 'Shadow footwork ladder');
 
     final submitFinder = find.text('PUBLISH & SEND REPORT TO ATHLETE');
     await tester.ensureVisible(submitFinder);
     await tester.pumpAndSettle();
     await tester.tap(submitFinder);
     await tester.pumpAndSettle();
+
+    expect(postedPayload, isNotNull);
+    expect(postedPayload!['strength'], 'Quick front-foot trigger');
+    expect(postedPayload!['focus'], 'Keep your head still over the ball');
+    expect(postedPayload!['drill'], 'Shadow footwork ladder');
+    expect(postedPayload!['notes'], contains('Coach Rating: 4.8/5.0'));
 
     expect(find.byType(CoachDashboardScreen), findsOneWidget);
     await tester.scrollUntilVisible(
@@ -250,7 +290,7 @@ void main() {
     expect(find.text('SUBMITTED (1)'), findsOneWidget);
   });
 
-  testWidgets('CoachReviewReplyScreen loads signed R2 video playback URL when video_path is set', (
+  testWidgets('CoachFeedbackStudioScreen loads signed R2 video playback URL when video_path is set', (
     WidgetTester tester,
   ) async {
     final mockClient = MockClient((http.Request request) async {
@@ -276,8 +316,8 @@ void main() {
 
     final req = CoachReviewRequest(
       id: _testRequestId,
-      playerId: '123',
-      playerName: 'Arjun Kumar',
+      playerId: '1',
+      playerName: 'Seenu',
       topic: 'Footwork',
       question: 'How can I improve my balance?',
       sessionId: '456',
@@ -289,9 +329,17 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        home: CoachReviewReplyScreen(
-          request: req,
-          api: api,
+        home: CoachFeedbackStudioScreen(
+          requestId: req.id,
+          athleteId: 'PLAYER #${req.playerId}',
+          athleteName: req.playerName,
+          sessionTitle: req.location,
+          ballTitle: req.topic,
+          metrics: const {},
+          aiAlert: '',
+          aiSuggestions: const [],
+          liveRequest: req,
+          reviewApi: api,
           videoPlayerBuilder: (_, playback) => Text('VIDEO_URL:${playback.playbackUrl}'),
         ),
       ),
@@ -303,5 +351,59 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Signed R2 stream • expires in 300s'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('VIDEO SNAPPED FRAME'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('VIDEO SNAPPED FRAME'), findsOneWidget);
+  });
+
+  testWidgets('CoachFeedbackStudioScreen renders read-only summary for published requests', (
+    WidgetTester tester,
+  ) async {
+    final api = ReviewApi(
+      client: MockClient((_) async => http.Response('{}', 404)),
+      baseUrl: 'https://api.example.com',
+      coachId: _testCoachUuid,
+      demoKey: 'secret-demo-key',
+    );
+
+    final req = CoachReviewRequest(
+      id: _testRequestId,
+      playerId: '1',
+      playerName: 'Seenu',
+      topic: 'Footwork',
+      question: 'How can I improve my balance?',
+      status: 'published',
+      strength: 'Great trigger',
+      focus: 'Stay balanced',
+      notes: 'Keep head steady',
+      drill: 'Shadow drives',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CoachFeedbackStudioScreen(
+          requestId: req.id,
+          athleteId: 'PLAYER #1',
+          athleteName: req.playerName,
+          sessionTitle: 'Review Request',
+          ballTitle: req.topic,
+          metrics: const {},
+          aiAlert: '',
+          aiSuggestions: const [],
+          liveRequest: req,
+          reviewApi: api,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('PUBLISHED'), findsOneWidget);
+    expect(find.text('PUBLISHED FEEDBACK REPORT'), findsOneWidget);
+    expect(find.text('Stay balanced'), findsOneWidget);
+    expect(find.text('PUBLISH & SEND REPORT TO ATHLETE'), findsNothing);
   });
 }

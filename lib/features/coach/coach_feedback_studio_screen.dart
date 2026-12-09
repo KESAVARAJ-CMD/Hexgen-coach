@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+import '../../core/network/review_api.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/hexgen_colors.dart';
 import '../../core/widgets/cyber_glass_backdrop.dart';
@@ -28,6 +29,10 @@ class CoachFeedbackStudioScreen extends StatefulWidget {
   final Map<String, String> metrics;
   final String aiAlert;
   final List<String> aiSuggestions;
+  final CoachReviewRequest? liveRequest;
+  final ReviewApi? reviewApi;
+  final Widget Function(BuildContext context, ReviewVideoPlayback playback)?
+      videoPlayerBuilder;
 
   const CoachFeedbackStudioScreen({
     super.key,
@@ -43,6 +48,9 @@ class CoachFeedbackStudioScreen extends StatefulWidget {
       'AI Posture: Head shifted 10cm to off-side outside the line of ball.',
       'AI Footwork: Front foot heel landed slightly across, restricting follow-through arc.',
     ],
+    this.liveRequest,
+    this.reviewApi,
+    this.videoPlayerBuilder,
   });
 
   @override
@@ -52,6 +60,15 @@ class CoachFeedbackStudioScreen extends StatefulWidget {
 class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   // Star rating
   double _rating = 4.8;
+
+  // Live API video & submission state
+  bool _isSubmitting = false;
+  bool _loadingVideo = false;
+  ReviewVideoPlayback? _playback;
+  String? _videoError;
+
+  bool get _isLiveMode => widget.liveRequest != null && widget.reviewApi != null;
+  bool get _isReadOnly => widget.liveRequest != null && !widget.liveRequest!.isPending;
 
   // Controllers
   late TextEditingController _strengthCtrl;
@@ -163,10 +180,9 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   final Set<String> _selectedShots = {'Cover Drive', 'Straight Drive'};
 
   // Selected drill & YouTube reference link
-  String _selectedDrill = '6 Slow Shadow Drives with High Elbow Focus';
-  final TextEditingController _youtubeUrlCtrl = TextEditingController(
-    text: 'https://youtu.be/cricket_high_elbow_drive_drill',
-  );
+  String? _selectedDrill = '6 Slow Shadow Drives with High Elbow Focus';
+  late TextEditingController _drillCtrl;
+  late TextEditingController _youtubeUrlCtrl;
 
   // Snapped Frame from Video (Real PNG Bytes or template fallback)
   bool _hasSnappedFrame = false;
@@ -236,8 +252,8 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   }
 
   // Real audio recording & playback
-  late final AudioRecorder _audioRecorder;
-  late final AudioPlayer _audioPlayer;
+  AudioRecorder? _audioRecorder;
+  AudioPlayer? _audioPlayer;
   bool _isRecording = false;
   int _recordingSeconds = 0;
   Timer? _recordingTimer;
@@ -251,44 +267,112 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   @override
   void initState() {
     super.initState();
-    _audioRecorder = AudioRecorder();
-    _audioPlayer = AudioPlayer();
+    try {
+      _audioRecorder = AudioRecorder();
+      _audioPlayer = AudioPlayer();
 
-    _audioPlayer.onPlayerStateChanged.listen((state) {
-      if (!mounted) return;
-      setState(() {
-        _isPlayingMemo = state == PlayerState.playing;
+      _audioPlayer?.onPlayerStateChanged.listen((state) {
+        if (!mounted) return;
+        setState(() {
+          _isPlayingMemo = state == PlayerState.playing;
+        });
       });
-    });
-    _audioPlayer.onPositionChanged.listen((pos) {
-      if (!mounted) return;
-      setState(() {
-        _memoPlayPosition = pos;
+      _audioPlayer?.onPositionChanged.listen((pos) {
+        if (!mounted) return;
+        setState(() {
+          _memoPlayPosition = pos;
+        });
       });
-    });
-    _audioPlayer.onDurationChanged.listen((dur) {
-      if (!mounted) return;
-      setState(() {
-        _memoPlayDuration = dur;
+      _audioPlayer?.onDurationChanged.listen((dur) {
+        if (!mounted) return;
+        setState(() {
+          _memoPlayDuration = dur;
+        });
       });
-    });
-    _audioPlayer.onPlayerComplete.listen((_) {
-      if (!mounted) return;
-      setState(() {
-        _isPlayingMemo = false;
-        _memoPlayPosition = Duration.zero;
+      _audioPlayer?.onPlayerComplete.listen((_) {
+        if (!mounted) return;
+        setState(() {
+          _isPlayingMemo = false;
+          _memoPlayPosition = Duration.zero;
+        });
       });
-    });
+    } catch (_) {
+      // Headless / test environments without audio platform plugins.
+    }
 
-    _strengthCtrl = TextEditingController(
-      text: 'Superb initial trigger cadence and solid weight transfer onto front foot.',
-    );
-    _focusCtrl = TextEditingController(
-      text: 'Keep leading elbow firmly elevated towards mid-off during drive completion.',
-    );
-    _notesCtrl = TextEditingController(
-      text: '• Impact Phase: Head must remain locked vertically over ball.\n• Follow-through: Do not pull bottom hand across prematurely.',
-    );
+    final liveReq = widget.liveRequest;
+    if (liveReq != null) {
+      // Clear hardcoded demo defaults when displaying a real player request.
+      for (final entry in _postureVerification.values) {
+        entry['status'] = 'PENDING';
+        entry['reason'] = null;
+      }
+      for (final key in _jointFlags.keys.toList()) {
+        _jointFlags[key] = 'GOOD';
+      }
+      _selectedShots.clear();
+      _hasReferenceImage = false;
+      _referenceImageUrl = '';
+      _referenceImageLabel = '';
+      _selectedDrill = null;
+
+      if (_isReadOnly) {
+        _strengthCtrl = TextEditingController(text: liveReq.strength ?? '');
+        _focusCtrl = TextEditingController(text: liveReq.focus ?? '');
+        _notesCtrl = TextEditingController(text: liveReq.notes ?? '');
+        _drillCtrl = TextEditingController(text: liveReq.drill ?? '');
+        _youtubeUrlCtrl = TextEditingController();
+      } else {
+        _strengthCtrl = TextEditingController();
+        _focusCtrl = TextEditingController();
+        _notesCtrl = TextEditingController();
+        _drillCtrl = TextEditingController();
+        _youtubeUrlCtrl = TextEditingController();
+      }
+
+      if (liveReq.hasVideo && widget.reviewApi != null) {
+        _loadLiveVideoPlaybackUrl();
+      }
+    } else {
+      _strengthCtrl = TextEditingController(
+        text: 'Superb initial trigger cadence and solid weight transfer onto front foot.',
+      );
+      _focusCtrl = TextEditingController(
+        text: 'Keep leading elbow firmly elevated towards mid-off during drive completion.',
+      );
+      _notesCtrl = TextEditingController(
+        text: '• Impact Phase: Head must remain locked vertically over ball.\n• Follow-through: Do not pull bottom hand across prematurely.',
+      );
+      _drillCtrl = TextEditingController(text: _selectedDrill ?? '');
+      _youtubeUrlCtrl = TextEditingController(
+        text: 'https://youtu.be/cricket_high_elbow_drive_drill',
+      );
+    }
+  }
+
+  Future<void> _loadLiveVideoPlaybackUrl() async {
+    final liveReq = widget.liveRequest;
+    final api = widget.reviewApi;
+    if (liveReq == null || api == null || _loadingVideo) return;
+
+    setState(() {
+      _loadingVideo = true;
+      _videoError = null;
+    });
+    try {
+      final playback = await api.fetchVideoPlaybackUrl(liveReq.id);
+      if (!mounted) return;
+      setState(() {
+        _playback = playback;
+        _loadingVideo = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _videoError = error.toString();
+        _loadingVideo = false;
+      });
+    }
   }
 
   @override
@@ -296,10 +380,13 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
     _strengthCtrl.dispose();
     _focusCtrl.dispose();
     _notesCtrl.dispose();
+    _drillCtrl.dispose();
     _youtubeUrlCtrl.dispose();
     _recordingTimer?.cancel();
-    _audioPlayer.dispose();
-    _audioRecorder.dispose();
+    try {
+      _audioPlayer?.dispose();
+      _audioRecorder?.dispose();
+    } catch (_) {}
     super.dispose();
   }
 
@@ -347,11 +434,13 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   }
 
   Future<void> _startRecording() async {
+    final recorder = _audioRecorder;
+    if (recorder == null) return;
     try {
-      if (await _audioRecorder.hasPermission()) {
+      if (await recorder.hasPermission()) {
         final dir = await getTemporaryDirectory();
         final path = '${dir.path}/coach_memo_${DateTime.now().millisecondsSinceEpoch}.m4a';
-        await _audioRecorder.start(
+        await recorder.start(
           const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 128000, sampleRate: 44100),
           path: path,
         );
@@ -399,8 +488,13 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
 
   Future<void> _stopRecording() async {
     _recordingTimer?.cancel();
+    final recorder = _audioRecorder;
+    if (recorder == null) {
+      setState(() => _isRecording = false);
+      return;
+    }
     try {
-      final path = await _audioRecorder.stop();
+      final path = await recorder.stop();
       setState(() {
         _isRecording = false;
         _hasRecordedMemo = true;
@@ -433,13 +527,14 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   }
 
   Future<void> _togglePlayback() async {
-    if (_recordedAudioPath == null) return;
+    final player = _audioPlayer;
+    if (_recordedAudioPath == null || player == null) return;
     try {
       if (_isPlayingMemo) {
-        await _audioPlayer.pause();
+        await player.pause();
         setState(() => _isPlayingMemo = false);
       } else {
-        await _audioPlayer.play(DeviceFileSource(_recordedAudioPath!));
+        await player.play(DeviceFileSource(_recordedAudioPath!));
         setState(() => _isPlayingMemo = true);
       }
     } catch (e) {
@@ -449,7 +544,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
 
   Future<void> _deleteVoiceMemo() async {
     try {
-      await _audioPlayer.stop();
+      await _audioPlayer?.stop();
       if (_recordedAudioPath != null) {
         final f = File(_recordedAudioPath!);
         if (await f.exists()) await f.delete();
@@ -471,7 +566,102 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
     return '$m:$s';
   }
 
-  void _submitReport() {
+  String _clampText(String value, int maxLength) {
+    if (value.length <= maxLength) return value;
+    return value.substring(0, maxLength);
+  }
+
+  String _buildLiveNotesPayload() {
+    final baseNotes = _notesCtrl.text.trim();
+    final buffer = StringBuffer();
+    if (baseNotes.isNotEmpty) {
+      buffer.writeln(baseNotes);
+    }
+
+    final checklistLines = <String>[];
+    _postureVerification.forEach((phase, data) {
+      final status = data['status'] as String? ?? 'PENDING';
+      final reason = data['reason'] as String?;
+      if (status == 'OK' || status == 'CHECK') {
+        final label = status == 'OK' ? 'PASS' : 'REVIEW';
+        checklistLines.add(
+          '• $phase: $label${reason != null ? ' ($reason)' : ''}',
+        );
+      }
+    });
+
+    final jointLines = _jointFlags.entries
+        .where((e) => e.value == 'FLAW' || e.value == 'WATCH')
+        .map((e) => '• ${e.key}: ${e.value}')
+        .toList();
+
+    final summaryParts = <String>[
+      'Coach Rating: ${_rating.toStringAsFixed(1)}/5.0',
+      if (checklistLines.isNotEmpty) 'Checklist:\n${checklistLines.join('\n')}',
+      if (jointLines.isNotEmpty) 'Key Joints:\n${jointLines.join('\n')}',
+      if (_selectedShots.isNotEmpty)
+        'Recommended Shots: ${_selectedShots.join(', ')}',
+    ];
+
+    if (summaryParts.isNotEmpty) {
+      if (buffer.isNotEmpty) buffer.writeln();
+      buffer.write(summaryParts.join('\n\n'));
+    }
+
+    return _clampText(buffer.toString().trim(), 10000);
+  }
+
+  String _buildDrillPayload() {
+    final drillText = _drillCtrl.text.trim();
+    final youtubeText = _youtubeUrlCtrl.text.trim();
+    final combined = [
+      if (drillText.isNotEmpty) drillText,
+      if (youtubeText.isNotEmpty) 'Video: $youtubeText',
+    ].join(' • ');
+    return _clampText(combined, 5000);
+  }
+
+  Future<void> _submitReport() async {
+    if (_isLiveMode) {
+      if (_isSubmitting || _isReadOnly) return;
+      final focus = _clampText(_focusCtrl.text.trim(), 5000);
+      if (focus.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please enter Primary Focus & Correction (required).'),
+            backgroundColor: Color(0xFFD97706),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+
+      setState(() => _isSubmitting = true);
+      try {
+        await widget.reviewApi!.reply(
+          widget.liveRequest!.id,
+          strength: _clampText(_strengthCtrl.text.trim(), 5000),
+          focus: focus,
+          notes: _buildLiveNotesPayload(),
+          drill: _buildDrillPayload(),
+        );
+        if (!mounted) return;
+        Navigator.pop(context, true);
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString()),
+            backgroundColor: const Color(0xFFEF4444),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } finally {
+        if (mounted) setState(() => _isSubmitting = false);
+      }
+      return;
+    }
+
     DemoState().submitCoachReport(
       requestId: widget.requestId,
       athleteId: widget.athleteId,
@@ -489,7 +679,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
       referenceImage: _hasReferenceImage ? _referenceImageUrl : null,
       voiceNoteDuration: _hasRecordedMemo ? _formatDuration(Duration(seconds: _memoLength)) : null,
       voiceNotePath: _recordedAudioPath,
-      drill: '$_selectedDrill${_youtubeUrlCtrl.text.isNotEmpty ? ' • Video: ${_youtubeUrlCtrl.text.trim()}' : ''}',
+      drill: _buildDrillPayload(),
       snappedBytes: _snappedBytes,
       referenceBytes: _pickedReferenceBytes,
     );
@@ -507,119 +697,515 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: CyberGlassBackdrop(
-        showOrbs: false,
-        child: SafeArea(
-          bottom: false,
-          child: Column(
+    final liveReq = widget.liveRequest;
+
+    return PopScope(
+      canPop: !_isSubmitting,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: CyberGlassBackdrop(
+          showOrbs: false,
+          child: SafeArea(
+            bottom: false,
+            child: Column(
+              children: [
+                _buildTopBar(context),
+                Expanded(
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: ListView(
+                          physics: const BouncingScrollPhysics(),
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                          children: [
+                            if (liveReq != null) ...[
+                              _buildLiveRequestHeaderCard(liveReq),
+                              const SizedBox(height: 12),
+                            ],
+
+                            // ── 1. Video & Biomechanical Pose Stage ──────────────────────────
+                            _buildVideoSection(liveReq),
+                            const SizedBox(height: 12),
+
+                            // ── 2. Ball Delivery Telemetry Snapshot (only when data exists) ──
+                            if (liveReq == null || widget.metrics.isNotEmpty) ...[
+                              _buildDeliveryTelemetryBar(),
+                              const SizedBox(height: 16),
+                            ],
+
+                            // ── 3. AI Biomechanics Suggestions (only when data exists) ───────
+                            if (widget.aiSuggestions.isNotEmpty) ...[
+                              _buildAiSuggestionsSection(),
+                              const SizedBox(height: 16),
+                            ],
+
+                            if (_isReadOnly && liveReq != null) ...[
+                              _buildPublishedReviewCard(liveReq),
+                              const SizedBox(height: 20),
+                            ] else ...[
+                              // ── 4. Form Checklist by Position (Posture Verification Matrix) ──
+                              _buildPostureVerificationMatrixSection(),
+                              const SizedBox(height: 16),
+
+                              // ── 5. Point Out Mistakes & Joint Flags ──────────────────────────
+                              _buildMistakePinpointingSection(),
+                              const SizedBox(height: 16),
+
+                              // ── 6. Reference Pro Image Attachment ────────────────────────────
+                              _buildReferenceImageSection(),
+                              const SizedBox(height: 16),
+
+                              // ── 7. Suggested Shots for this Ball ─────────────────────────────
+                              _buildSuggestedShotsSection(),
+                              const SizedBox(height: 16),
+
+                              // ── 8. Voice Memo Audio Recording ────────────────────────────────
+                              _buildVoiceMemoSection(),
+                              const SizedBox(height: 16),
+
+                              // ── 9. Rating & Coaching Observations ────────────────────────────
+                              _buildObservationsCard(),
+                              const SizedBox(height: 16),
+
+                              // ── 10. Assign Practice Drill ────────────────────────────────────
+                              _buildDrillSelectionCard(),
+                              const SizedBox(height: 20),
+                            ],
+                          ],
+                        ),
+                      ),
+
+                      // ── Sticky Dispatch Bottom Bar ─────────────────────────────────
+                      if (!_isReadOnly) _buildBottomDispatchBar(),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLiveRequestHeaderCard(CoachReviewRequest req) {
+    return HexgenCard(
+      hasTopAccent: true,
+      hasGlow: true,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              _buildTopBar(context),
               Expanded(
-                child: Column(
-                  children: [
-              Expanded(
-                child: ListView(
-                  physics: const BouncingScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-                  children: [
-                    // ── 1. Video & Biomechanical Pose Stage ──────────────────────────
-                    SessionVideoStage(
-                      assetPath: _sessionVideoAsset,
-                      keypoints: sampleSessionPose(),
-                      poseData: u15ClipPoseData,
-                      title: widget.ballTitle,
-                      subtitle: widget.sessionTitle,
-                      height: 220,
-                      compact: false,
-                      onSnapFrame: (bytes) {
-                        setState(() {
-                          _hasSnappedFrame = true;
-                          _snappedBytes = bytes;
-                          _snappedFrameLabel = 'REAL VIDEO REPLAY SNAP';
-                        });
-                        HapticFeedback.heavyImpact();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Row(
-                              children: [
-                                Icon(Icons.camera_alt_rounded, color: Colors.white, size: 16),
-                                SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    '⚡ Real video frame captured & loaded into Visual Evidence!',
-                                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 11.5),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            backgroundColor: Color(0xFF10B981),
-                            behavior: SnackBarBehavior.floating,
-                            duration: Duration(seconds: 2),
-                          ),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 12),
-
-                    // ── 2. Ball Delivery Telemetry Snapshot ──────────────────────────
-                    _buildDeliveryTelemetryBar(),
-                    const SizedBox(height: 16),
-
-                    // ── 3. AI Biomechanics Suggestions (Accept / Skip) ───────────────
-                    _buildAiSuggestionsSection(),
-                    const SizedBox(height: 16),
-
-                    // ── 4. Form Checklist by Position (Posture Verification Matrix) ──
-                    _buildPostureVerificationMatrixSection(),
-                    const SizedBox(height: 16),
-
-                    // ── 5. Point Out Mistakes & Joint Flags ──────────────────────────
-                    _buildMistakePinpointingSection(),
-                    const SizedBox(height: 16),
-
-                    // ── 6. Reference Pro Image Attachment ────────────────────────────
-                    _buildReferenceImageSection(),
-                    const SizedBox(height: 16),
-
-                    // ── 7. Suggested Shots for this Ball ─────────────────────────────
-                    _buildSuggestedShotsSection(),
-                    const SizedBox(height: 16),
-
-                    // ── 8. Voice Memo Audio Recording ────────────────────────────────
-                    _buildVoiceMemoSection(),
-                    const SizedBox(height: 16),
-
-                    // ── 9. Rating & Coaching Observations ────────────────────────────
-                    _buildObservationsCard(),
-                    const SizedBox(height: 16),
-
-                    // ── 10. Assign Practice Drill ────────────────────────────────────
-                    _buildDrillSelectionCard(),
-                    const SizedBox(height: 20),
-                  ],
+                child: Text(
+                  req.playerName,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w900,
+                    color: AppTheme.navyBlue,
+                  ),
                 ),
               ),
+              HexgenBadge(
+                label: 'PLAYER #${req.playerId}',
+                variant: HexgenBadgeVariant.primary,
+                fontSize: 9,
+              ),
+            ],
+          ),
+          if (req.location.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Icon(
+                  Icons.sports_cricket_rounded,
+                  size: 14,
+                  color: AppTheme.electricBlue,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    req.location,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.electricBlue,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppTheme.cardBorderColor),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  req.topic.isNotEmpty ? req.topic : 'Player Question',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.navyBlue,
+                  ),
+                ),
+                if (req.question.trim().isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    req.question,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.slateBlue,
+                      height: 1.4,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-              // ── Sticky Dispatch Bottom Bar ─────────────────────────────────
-              _buildBottomDispatchBar(),
+  Widget _buildVideoSection(CoachReviewRequest? liveReq) {
+    void handleSnap(Uint8List bytes) {
+      setState(() {
+        _hasSnappedFrame = true;
+        _snappedBytes = bytes;
+        _snappedFrameLabel = 'REAL VIDEO REPLAY SNAP';
+      });
+      HapticFeedback.heavyImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Row(
+            children: [
+              Icon(Icons.camera_alt_rounded, color: Colors.white, size: 16),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '⚡ Real video frame captured & loaded into Visual Evidence!',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 11.5),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: Color(0xFF10B981),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
+
+    if (liveReq == null) {
+      return SessionVideoStage(
+        assetPath: _sessionVideoAsset,
+        keypoints: sampleSessionPose(),
+        poseData: u15ClipPoseData,
+        title: widget.ballTitle,
+        subtitle: widget.sessionTitle,
+        height: 220,
+        compact: false,
+        onSnapFrame: handleSnap,
+      );
+    }
+
+    if (!liveReq.hasVideo) {
+      return HexgenCard(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppTheme.iceBlue,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(
+                Icons.videocam_off_outlined,
+                color: AppTheme.electricBlue,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'NO SESSION VIDEO ATTACHED',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                      color: AppTheme.navyBlue,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${liveReq.playerName} submitted this request without a video clip.',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: AppTheme.slateBlue,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_loadingVideo) {
+      return HexgenCard(
+        padding: const EdgeInsets.all(16),
+        child: const Row(
+          children: [
+            SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                color: AppTheme.electricBlue,
+              ),
+            ),
+            SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Loading attached session video from R2...',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppTheme.navyBlue,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_videoError != null) {
+      return HexgenCard(
+        borderColor: const Color(0xFFFECACA),
+        backgroundColor: const Color(0xFFFEF2F2),
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.videocam_off_rounded, color: Color(0xFFEF4444), size: 18),
+                SizedBox(width: 8),
+                Text(
+                  'Video Playback Unavailable',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF991B1B),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _videoError!,
+              style: const TextStyle(
+                fontSize: 11.5,
+                color: Color(0xFF7F1D1D),
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextButton.icon(
+              onPressed: _loadLiveVideoPlaybackUrl,
+              icon: const Icon(Icons.refresh_rounded, size: 16),
+              label: const Text(
+                'RETRY VIDEO',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final playback = _playback;
+    if (playback == null) {
+      return const SizedBox.shrink();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.videoPlayerBuilder != null)
+          widget.videoPlayerBuilder!(context, playback)
+        else
+          SessionVideoStage(
+            networkUrl: playback.playbackUrl,
+            keypoints: const {},
+            poseData: null,
+            title: liveReq.topic,
+            subtitle: liveReq.location,
+            height: 220,
+            compact: false,
+            onSnapFrame: _isReadOnly ? null : handleSnap,
+          ),
+        const SizedBox(height: 6),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(
+                playback.expiresInSeconds != null
+                    ? 'Signed R2 stream • expires in ${playback.expiresInSeconds}s'
+                    : 'Signed R2 stream',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppTheme.slateBlue,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _loadLiveVideoPlaybackUrl,
+              icon: const Icon(Icons.refresh_rounded, size: 15),
+              label: const Text(
+                'Refresh Link',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPublishedReviewCard(CoachReviewRequest req) {
+    Widget infoTile(String title, String? value, Color accent, Color bg) {
+      final text = (value ?? '').trim();
+      if (text.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: accent.withValues(alpha: 0.25)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w900,
+                  color: accent,
+                  letterSpacing: 0.6,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                text,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: AppTheme.navyBlue,
+                  height: 1.4,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ],
           ),
         ),
-      ]),
-    ),
-      ));
+      );
+    }
+
+    return HexgenCard(
+      hasGlow: true,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'PUBLISHED FEEDBACK REPORT',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w900,
+                  color: AppTheme.navyBlue,
+                  letterSpacing: 0.4,
+                ),
+              ),
+              const HexgenBadge(
+                label: 'SENT TO PLAYER',
+                variant: HexgenBadgeVariant.gold,
+                fontSize: 8.5,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          infoTile(
+            'KEY STRENGTH OBSERVED',
+            req.strength,
+            const Color(0xFF059669),
+            const Color(0xFFF0FDF4),
+          ),
+          infoTile(
+            'PRIMARY FOCUS & CORRECTION',
+            req.focus,
+            AppTheme.electricBlue,
+            AppTheme.iceBlue,
+          ),
+          infoTile(
+            'DETAILED TECHNICAL OBSERVATIONS',
+            req.notes,
+            AppTheme.navyBlue,
+            const Color(0xFFF8FAFC),
+          ),
+          infoTile(
+            'RECOMMENDED DRILL',
+            req.drill,
+            const Color(0xFFDC2626),
+            const Color(0xFFFEF2F2),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildTopBar(BuildContext context) {
+    final liveReq = widget.liveRequest;
+    final badgeLabel = liveReq == null
+        ? 'COACH MODE'
+        : (liveReq.isPending ? 'PENDING' : 'PUBLISHED');
+    final badgeColor = liveReq != null && !liveReq.isPending
+        ? const Color(0xFFD97706)
+        : const Color(0xFF10B981);
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 14, 8),
       child: Row(
         children: [
           IconButton(
             icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppTheme.navyBlue, size: 18),
-            onPressed: () => Navigator.pop(context),
+            onPressed: _isSubmitting ? null : () => Navigator.pop(context),
           ),
           const SizedBox(width: 4),
           Expanded(
@@ -638,6 +1224,8 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
                 ),
                 Text(
                   'Target: ${widget.athleteName} • ${widget.athleteId}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
@@ -650,21 +1238,23 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
-              color: const Color(0xFF10B981).withValues(alpha: 0.12),
+              color: badgeColor.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.3)),
+              border: Border.all(color: badgeColor.withValues(alpha: 0.3)),
             ),
-            child: const Row(
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.sports_cricket_rounded, size: 14, color: Color(0xFF10B981)),
-                SizedBox(width: 4),
+                Icon(Icons.sports_cricket_rounded, size: 14, color: badgeColor),
+                const SizedBox(width: 4),
                 Text(
-                  'COACH MODE',
+                  badgeLabel,
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w900,
-                    color: Color(0xFF065F46),
+                    color: liveReq != null && !liveReq.isPending
+                        ? const Color(0xFF92400E)
+                        : const Color(0xFF065F46),
                   ),
                 ),
               ],
@@ -676,6 +1266,25 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   }
 
   Widget _buildDeliveryTelemetryBar() {
+    final speed = widget.metrics['speed'] ?? (widget.liveRequest == null ? '112 km/h' : null);
+    final line = widget.metrics['line'] ?? (widget.liveRequest == null ? 'Outside Off' : null);
+    final length = widget.metrics['length'] ?? (widget.liveRequest == null ? 'Full Pitched' : null);
+    final swing = widget.metrics['swing'] ?? (widget.liveRequest == null ? '2.4° Away' : null);
+
+    final items = <Widget>[];
+    void addMetric(String label, String? val, IconData icon, Color color) {
+      if (val == null || val.trim().isEmpty) return;
+      if (items.isNotEmpty) items.add(_metricDivider());
+      items.add(_metricItem(label, val, icon, color));
+    }
+
+    addMetric('SPEED', speed, Icons.speed_rounded, AppTheme.electricBlue);
+    addMetric('LINE', line, Icons.timeline_rounded, AppTheme.navyBlue);
+    addMetric('LENGTH', length, Icons.straighten_rounded, AppTheme.navyBlue);
+    addMetric('SWING', swing, Icons.trending_up_rounded, const Color(0xFF10B981));
+
+    if (items.isEmpty) return const SizedBox.shrink();
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
@@ -692,15 +1301,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
-        children: [
-          _metricItem('SPEED', widget.metrics['speed'] ?? '112 km/h', Icons.speed_rounded, AppTheme.electricBlue),
-          _metricDivider(),
-          _metricItem('LINE', widget.metrics['line'] ?? 'Outside Off', Icons.timeline_rounded, AppTheme.navyBlue),
-          _metricDivider(),
-          _metricItem('LENGTH', widget.metrics['length'] ?? 'Full Pitched', Icons.straighten_rounded, AppTheme.navyBlue),
-          _metricDivider(),
-          _metricItem('SWING', widget.metrics['swing'] ?? '2.4° Away', Icons.trending_up_rounded, const Color(0xFF10B981)),
-        ],
+        children: items,
       ),
     );
   }
@@ -928,23 +1529,29 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
         children: [
           // Header with Overall Score Summary
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Row(
-                children: [
-                  Icon(Icons.checklist_rtl_rounded, size: 17, color: AppTheme.electricBlue),
-                  SizedBox(width: 8),
-                  Text(
-                    'BIOMECHANICAL FORM CHECKLIST',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.navyBlue,
-                      letterSpacing: 0.3,
+              const Expanded(
+                child: Row(
+                  children: [
+                    Icon(Icons.checklist_rtl_rounded, size: 17, color: AppTheme.electricBlue),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'BIOMECHANICAL FORM CHECKLIST',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.navyBlue,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
@@ -1012,11 +1619,12 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
             final data = _postureVerification[phase]!;
             final phaseLabel = data['phase'] as String? ?? 'Phase';
             final checkpoint = data['checkpoint'] as String? ?? '';
-            final currentStatus = data['status'] as String? ?? 'CHECK';
+            final currentStatus = data['status'] as String? ?? 'PENDING';
             final currentReason = data['reason'] as String?;
             final reasons = _reasonMatrix[phase] ?? [];
 
             final isOk = currentStatus == 'OK';
+            final isReview = currentStatus == 'CHECK';
 
             return Container(
               margin: const EdgeInsets.only(bottom: 10),
@@ -1152,9 +1760,9 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                   decoration: BoxDecoration(
-                                    color: !isOk ? AppTheme.navyBlue : Colors.transparent,
+                                    color: isReview ? AppTheme.navyBlue : Colors.transparent,
                                     borderRadius: BorderRadius.circular(4),
-                                    boxShadow: !isOk
+                                    boxShadow: isReview
                                         ? [
                                             BoxShadow(
                                               color: AppTheme.navyBlue.withValues(alpha: 0.15),
@@ -1170,15 +1778,15 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
                                       Icon(
                                         Icons.edit_note_rounded,
                                         size: 11,
-                                        color: !isOk ? Colors.white : AppTheme.slateBlue,
+                                        color: isReview ? Colors.white : AppTheme.slateBlue,
                                       ),
                                       const SizedBox(width: 3),
                                       Text(
                                         'REVIEW',
                                         style: TextStyle(
                                           fontSize: 9,
-                                          fontWeight: !isOk ? FontWeight.w800 : FontWeight.w600,
-                                          color: !isOk ? Colors.white : AppTheme.slateBlue,
+                                          fontWeight: isReview ? FontWeight.w800 : FontWeight.w600,
+                                          color: isReview ? Colors.white : AppTheme.slateBlue,
                                         ),
                                       ),
                                     ],
@@ -1361,54 +1969,63 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Row(
-                children: [
-                  Icon(Icons.accessibility_new_rounded, size: 16, color: AppTheme.electricBlue),
-                  SizedBox(width: 8),
-                  Text(
-                    'POINT OUT MISTAKES (KEY JOINTS)',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.navyBlue,
-                      letterSpacing: 0.3,
-                    ),
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  if (flawedCount > 0)
-                    Container(
-                      margin: const EdgeInsets.only(right: 6),
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                      ),
+              const Expanded(
+                child: Row(
+                  children: [
+                    Icon(Icons.accessibility_new_rounded, size: 16, color: AppTheme.electricBlue),
+                    SizedBox(width: 8),
+                    Expanded(
                       child: Text(
-                        '$flawedCount FLAWS',
-                        style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: Color(0xFFBE123C)),
+                        'POINT OUT MISTAKES (KEY JOINTS)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.navyBlue,
+                          letterSpacing: 0.3,
+                        ),
                       ),
                     ),
-                  if (watchCount > 0)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                      ),
-                      child: Text(
-                        '$watchCount WATCH',
-                        style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: Color(0xFFD97706)),
-                      ),
-                    ),
-                ],
+                  ],
+                ),
               ),
+              if (flawedCount > 0 || watchCount > 0) ...[
+                const SizedBox(width: 8),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (flawedCount > 0)
+                      Container(
+                        margin: const EdgeInsets.only(right: 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                        ),
+                        child: Text(
+                          '$flawedCount FLAWS',
+                          style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: Color(0xFFBE123C)),
+                        ),
+                      ),
+                    if (watchCount > 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                        ),
+                        child: Text(
+                          '$watchCount WATCH',
+                          style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: Color(0xFFD97706)),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 4),
@@ -1469,22 +2086,27 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
         children: [
           // Header Row
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Row(
-                children: [
-                  Icon(Icons.collections_rounded, size: 16, color: AppTheme.electricBlue),
-                  SizedBox(width: 8),
-                  Text(
-                    'VISUAL EVIDENCE & COMPARISON',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.navyBlue,
-                      letterSpacing: 0.4,
+              const Expanded(
+                child: Row(
+                  children: [
+                    Icon(Icons.collections_rounded, size: 16, color: AppTheme.electricBlue),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'VISUAL EVIDENCE & COMPARISON',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.navyBlue,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               Switch.adaptive(
                 value: _hasReferenceImage,
@@ -1495,130 +2117,134 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
             ],
           ),
           const SizedBox(height: 2),
-          const Text(
-            'Compare the snapped replay frame against pro model reference from device.',
-            style: TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
+          Text(
+            _isLiveMode
+                ? 'Local preview — current backend review API stores text report fields only.'
+                : 'Compare the snapped replay frame against pro model reference from device.',
+            style: const TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
           ),
           const SizedBox(height: 12),
 
           // ── A. Snapped Video Frame Box ──
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF8FAFC),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: _hasSnappedFrame ? const Color(0xFF86EFAC) : AppTheme.cardBorderColor,
-                width: _hasSnappedFrame ? 1.4 : 1.0,
+          if (!_isLiveMode || (widget.liveRequest?.hasVideo ?? false))
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: _hasSnappedFrame ? const Color(0xFF86EFAC) : AppTheme.cardBorderColor,
+                  width: _hasSnappedFrame ? 1.4 : 1.0,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.camera_alt_rounded,
+                            size: 15,
+                            color: _hasSnappedFrame ? const Color(0xFF10B981) : AppTheme.slateBlue,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'VIDEO SNAPPED FRAME',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: _hasSnappedFrame ? const Color(0xFF065F46) : AppTheme.navyBlue,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_hasSnappedFrame)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'ATTACHED',
+                            style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w800, color: Color(0xFF065F46)),
+                          ),
+                        )
+                      else
+                        const Text(
+                          'Tap "SNAP FRAME ⚡" on video',
+                          style: TextStyle(fontSize: 10, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (_hasSnappedFrame)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Stack(
+                        children: [
+                          if (_snappedBytes != null)
+                            Image.memory(
+                              _snappedBytes!,
+                              height: 140,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            )
+                          else
+                            Image.network(
+                              _snappedFrameUrl,
+                              height: 140,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            ),
+                          Positioned(
+                            bottom: 8,
+                            left: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.75),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.check_circle_rounded, size: 11, color: HexgenColors.voltGreen),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    _snappedBytes != null ? 'REAL CAPTURED FRAME' : _snappedFrameLabel,
+                                    style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: Colors.white),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Container(
+                      height: 54,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: AppTheme.iceBlue,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFD6E8FD)),
+                      ),
+                      child: const Center(
+                        child: Text(
+                          'No frame snapped yet. Tap "SNAP FRAME ⚡" above on the video player.',
+                          style: TextStyle(fontSize: 10.5, color: AppTheme.electricBlue, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.camera_alt_rounded,
-                          size: 15,
-                          color: _hasSnappedFrame ? const Color(0xFF10B981) : AppTheme.slateBlue,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'VIDEO SNAPPED FRAME',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: _hasSnappedFrame ? const Color(0xFF065F46) : AppTheme.navyBlue,
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (_hasSnappedFrame)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Text(
-                          'ATTACHED',
-                          style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w800, color: Color(0xFF065F46)),
-                        ),
-                      )
-                    else
-                      const Text(
-                        'Tap "SNAP FRAME ⚡" on video',
-                        style: TextStyle(fontSize: 10, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                if (_hasSnappedFrame)
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: Stack(
-                      children: [
-                        if (_snappedBytes != null)
-                          Image.memory(
-                            _snappedBytes!,
-                            height: 140,
-                            width: double.infinity,
-                            fit: BoxFit.cover,
-                          )
-                        else
-                          Image.network(
-                            _snappedFrameUrl,
-                            height: 140,
-                            width: double.infinity,
-                            fit: BoxFit.cover,
-                          ),
-                        Positioned(
-                          bottom: 8,
-                          left: 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.75),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.check_circle_rounded, size: 11, color: HexgenColors.voltGreen),
-                                const SizedBox(width: 4),
-                                Text(
-                                  _snappedBytes != null ? 'REAL CAPTURED FRAME' : _snappedFrameLabel,
-                                  style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: Colors.white),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                else
-                  Container(
-                    height: 54,
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      color: AppTheme.iceBlue,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFFD6E8FD)),
-                    ),
-                    child: const Center(
-                      child: Text(
-                        'No frame snapped yet. Tap "SNAP FRAME ⚡" above on the video player.',
-                        style: TextStyle(fontSize: 10.5, color: AppTheme.electricBlue, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
+          if (!_isLiveMode || (widget.liveRequest?.hasVideo ?? false))
+            const SizedBox(height: 12),
 
           // ── B. Pro Reference Image (from Device Gallery or Template) ──
           if (_hasReferenceImage)
@@ -1699,23 +2325,24 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
                                       _pickImage(ImageSource.camera);
                                     },
                                   ),
-                                  ListTile(
-                                    leading: const CircleAvatar(
-                                      backgroundColor: Color(0xFFEFF6FF),
-                                      child: Icon(Icons.star_rounded, color: AppTheme.electricBlue),
+                                  if (!_isLiveMode)
+                                    ListTile(
+                                      leading: const CircleAvatar(
+                                        backgroundColor: Color(0xFFEFF6FF),
+                                        child: Icon(Icons.star_rounded, color: AppTheme.electricBlue),
+                                      ),
+                                      title: const Text('Pro Template: High-Elbow Drive', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                                      subtitle: const Text('Virat Kohli / Joe Root textbook cover drive model', style: TextStyle(fontSize: 11)),
+                                      onTap: () {
+                                        Navigator.pop(ctx);
+                                        setState(() {
+                                          _pickedReferenceBytes = null;
+                                          _referenceImageLabel = 'PRO TEMPLATE: HIGH-ELBOW COVER DRIVE';
+                                          _referenceImageUrl =
+                                              'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800&auto=format&fit=crop&q=80';
+                                        });
+                                      },
                                     ),
-                                    title: const Text('Pro Template: High-Elbow Drive', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                                    subtitle: const Text('Virat Kohli / Joe Root textbook cover drive model', style: TextStyle(fontSize: 11)),
-                                    onTap: () {
-                                      Navigator.pop(ctx);
-                                      setState(() {
-                                        _pickedReferenceBytes = null;
-                                        _referenceImageLabel = 'PRO TEMPLATE: HIGH-ELBOW COVER DRIVE';
-                                        _referenceImageUrl =
-                                            'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800&auto=format&fit=crop&q=80';
-                                      });
-                                    },
-                                  ),
                                 ],
                               ),
                             ),
@@ -1745,56 +2372,58 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: Stack(
-                      children: [
-                        if (_pickedReferenceBytes != null)
-                          Image.memory(
-                            _pickedReferenceBytes!,
-                            height: 140,
-                            width: double.infinity,
-                            fit: BoxFit.cover,
-                          )
-                        else
-                          Image.network(
-                            _referenceImageUrl,
-                            height: 140,
-                            width: double.infinity,
-                            fit: BoxFit.cover,
-                            errorBuilder: (ctx, err, stack) => Container(
-                              height: 120,
-                              color: AppTheme.iceBlue,
-                              child: const Center(
-                                child: Icon(Icons.sports_cricket_rounded, size: 40, color: AppTheme.electricBlue),
+                  if (_pickedReferenceBytes != null || _referenceImageUrl.isNotEmpty)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Stack(
+                        children: [
+                          if (_pickedReferenceBytes != null)
+                            Image.memory(
+                              _pickedReferenceBytes!,
+                              height: 140,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            )
+                          else
+                            Image.network(
+                              _referenceImageUrl,
+                              height: 140,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                              errorBuilder: (ctx, err, stack) => Container(
+                                height: 120,
+                                color: AppTheme.iceBlue,
+                                child: const Center(
+                                  child: Icon(Icons.sports_cricket_rounded, size: 40, color: AppTheme.electricBlue),
+                                ),
+                              ),
+                            ),
+                          Positioned(
+                            bottom: 8,
+                            left: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.75),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.verified_rounded, size: 11, color: HexgenColors.voltGreen),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    _referenceImageLabel,
+                                    style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: Colors.white),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
-                        Positioned(
-                          bottom: 8,
-                          left: 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.75),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.verified_rounded, size: 11, color: HexgenColors.voltGreen),
-                                const SizedBox(width: 4),
-                                Text(
-                                  _referenceImageLabel,
-                                  style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: Colors.white),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
+                  if (_pickedReferenceBytes != null || _referenceImageUrl.isNotEmpty)
+                    const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
@@ -2033,9 +2662,11 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
             ],
           ),
           const SizedBox(height: 4),
-          const Text(
-            'Record verbal feedback directly via your microphone & listen back',
-            style: TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w600),
+          Text(
+            _isLiveMode
+                ? 'Local preview — audio upload is not yet supported by the review API.'
+                : 'Record verbal feedback directly via your microphone & listen back',
+            style: const TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 12),
 
@@ -2108,7 +2739,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
                         icon: const Icon(Icons.close_rounded, color: Color(0xFF991B1B), size: 20),
                         onPressed: () {
                           _recordingTimer?.cancel();
-                          _audioRecorder.stop();
+                          _audioRecorder?.stop();
                           setState(() {
                             _isRecording = false;
                             _recordingSeconds = 0;
@@ -2209,7 +2840,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
                                 min: 0.0,
                                 max: maxDurMs > 0 ? maxDurMs : 1000.0,
                                 onChanged: (v) {
-                                  _audioPlayer.seek(Duration(milliseconds: v.toInt()));
+                                  _audioPlayer?.seek(Duration(milliseconds: v.toInt()));
                                 },
                               ),
                             ),
@@ -2414,6 +3045,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
             controller: _strengthCtrl,
             maxLines: 2,
             decoration: InputDecoration(
+              hintText: 'Key strength observed in player technique...',
               filled: true,
               fillColor: const Color(0xFFF0FDF4),
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
@@ -2424,15 +3056,16 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
           const SizedBox(height: 12),
 
           // Primary Focus & Correction
-          const Text(
-            'PRIMARY FOCUS & CORRECTION',
-            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: AppTheme.electricBlue, letterSpacing: 0.8),
+          Text(
+            _isLiveMode ? 'PRIMARY FOCUS & CORRECTION *' : 'PRIMARY FOCUS & CORRECTION',
+            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: AppTheme.electricBlue, letterSpacing: 0.8),
           ),
           const SizedBox(height: 6),
           TextField(
             controller: _focusCtrl,
             maxLines: 2,
             decoration: InputDecoration(
+              hintText: 'Primary focus & correction (required)...',
               filled: true,
               fillColor: AppTheme.iceBlue,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
@@ -2452,6 +3085,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
             controller: _notesCtrl,
             maxLines: 4,
             decoration: InputDecoration(
+              hintText: 'Detailed observations and technical coaching cues...',
               filled: true,
               fillColor: const Color(0xFFF8FAFC),
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
@@ -2478,13 +3112,17 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
             children: [
               Icon(Icons.fitness_center_rounded, size: 16, color: AppTheme.electricBlue),
               SizedBox(width: 8),
-              Text(
-                'ASSIGN DRILL & YOUTUBE TUTORIAL',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w900,
-                  color: AppTheme.navyBlue,
-                  letterSpacing: 0.5,
+              Expanded(
+                child: Text(
+                  'ASSIGN DRILL & YOUTUBE TUTORIAL',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w900,
+                    color: AppTheme.navyBlue,
+                    letterSpacing: 0.5,
+                  ),
                 ),
               ),
             ],
@@ -2496,9 +3134,9 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
           ),
           const SizedBox(height: 12),
 
-          // Drill Selector Dropdown
+          // Drill Preset Dropdown
           const Text(
-            'SELECT DRILL ROUTINE',
+            'SELECT DRILL PRESET',
             style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
           ),
           const SizedBox(height: 6),
@@ -2511,9 +3149,13 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
             ),
             child: DropdownButtonHideUnderline(
               child: DropdownButton<String>(
-                value: drills.any((d) => d.title == _selectedDrill)
+                value: _selectedDrill != null && drills.any((d) => d.title == _selectedDrill)
                     ? _selectedDrill
-                    : (drills.isNotEmpty ? drills.first.title : _selectedDrill),
+                    : null,
+                hint: const Text(
+                  'Choose preset drill (optional)',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.slateBlue),
+                ),
                 isExpanded: true,
                 items: drills.map((d) {
                   return DropdownMenuItem<String>(
@@ -2530,6 +3172,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
                   if (val != null) {
                     setState(() {
                       _selectedDrill = val;
+                      _drillCtrl.text = val;
                       final match = drills.firstWhere((d) => d.title == val, orElse: () => drills.first);
                       if (match.youtubeUrl != null && match.youtubeUrl!.isNotEmpty) {
                         _youtubeUrlCtrl.text = match.youtubeUrl!;
@@ -2539,6 +3182,33 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
                 },
               ),
             ),
+          ),
+          const SizedBox(height: 12),
+
+          // Custom / Editable Drill Routine
+          const Text(
+            'RECOMMENDED DRILL ROUTINE',
+            style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
+          ),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _drillCtrl,
+            maxLines: 2,
+            decoration: InputDecoration(
+              hintText: 'Enter custom drill or reps (e.g., 3x20 shadow footwork steps)...',
+              filled: true,
+              fillColor: const Color(0xFFF8FAFC),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: AppTheme.cardBorderColor),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: AppTheme.cardBorderColor),
+              ),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            ),
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.navyBlue),
           ),
           const SizedBox(height: 14),
 
@@ -2550,8 +3220,9 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
           const SizedBox(height: 6),
           TextField(
             controller: _youtubeUrlCtrl,
+            onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
-              hintText: 'https://youtube.com/watch?v=...',
+              hintText: 'https://youtube.com/watch?v=... (optional)',
               filled: true,
               fillColor: const Color(0xFFFEF2F2),
               prefixIcon: const Icon(Icons.smart_display_rounded, color: Color(0xFFDC2626), size: 18),
@@ -2572,53 +3243,54 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
             ),
             style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppTheme.navyBlue),
           ),
-          const SizedBox(height: 8),
-
-          // Video Preview Chip
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppTheme.cardBorderColor),
+          if (_youtubeUrlCtrl.text.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            // Video Preview Chip
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.cardBorderColor),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(Icons.play_circle_fill_rounded, color: Color(0xFFDC2626), size: 18),
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Video Tutorial Stream Available',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppTheme.navyBlue),
+                        ),
+                        Text(
+                          'Athlete can watch breakdown right inside their review card',
+                          style: TextStyle(fontSize: 9.5, color: AppTheme.slateBlue),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFDC2626),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text('ATTACHED', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: Colors.white)),
+                  ),
+                ],
+              ),
             ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFEF2F2),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Icon(Icons.play_circle_fill_rounded, color: Color(0xFFDC2626), size: 18),
-                ),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Video Tutorial Stream Available',
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppTheme.navyBlue),
-                      ),
-                      Text(
-                        'Athlete can watch breakdown right inside their review card',
-                        style: TextStyle(fontSize: 9.5, color: AppTheme.slateBlue),
-                      ),
-                    ],
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFDC2626),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Text('ATTACHED', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: Colors.white)),
-                ),
-              ],
-            ),
-          ),
+          ],
         ],
       ),
     );
@@ -2645,20 +3317,27 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.send_rounded, size: 14, color: AppTheme.electricBlue),
-                  const SizedBox(width: 6),
-                  Text(
-                    'DISPATCHING TO: ${widget.athleteName}',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w900,
-                      color: AppTheme.navyBlue,
+              Expanded(
+                child: Row(
+                  children: [
+                    const Icon(Icons.send_rounded, size: 14, color: AppTheme.electricBlue),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'DISPATCHING TO: ${widget.athleteName}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900,
+                          color: AppTheme.navyBlue,
+                        ),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 decoration: BoxDecoration(
@@ -2674,11 +3353,11 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
           ),
           const SizedBox(height: 10),
           HexgenButton(
-            text: 'PUBLISH & SEND REPORT TO ATHLETE',
+            text: _isSubmitting ? 'SENDING...' : 'PUBLISH & SEND REPORT TO ATHLETE',
             icon: Icons.check_circle_rounded,
             height: 48,
             borderRadius: 16,
-            onPressed: _submitReport,
+            onPressed: _isSubmitting ? null : _submitReport,
           ),
         ],
       ),
