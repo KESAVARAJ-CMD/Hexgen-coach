@@ -61,8 +61,15 @@ class _AuthGateState extends State<AuthGate> {
 
     if (!mounted) return;
 
-    final isLoggedIn = prefs.getBool('is_logged_in') ?? true;
-    if (!isLoggedIn) {
+    const envCoachUuid =
+        String.fromEnvironment('REVIEW_COACH_UUID', defaultValue: '');
+    final savedCoachId = prefs.getString('coach_id');
+    final coachId = (savedCoachId != null && savedCoachId.trim().isNotEmpty)
+        ? savedCoachId.trim()
+        : envCoachUuid.trim();
+
+    final isLoggedIn = prefs.getBool('is_logged_in') ?? coachId.isNotEmpty;
+    if (!isLoggedIn || coachId.isEmpty) {
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
@@ -72,10 +79,9 @@ class _AuthGateState extends State<AuthGate> {
       return;
     }
 
-    // Direct straight launch to Coach Dashboard when logged in
-    final coachName = prefs.getString('coach_name') ?? 'Coach Ken';
-    final academy = prefs.getString('coach_academy') ?? 'HexGen Sports Academy';
-    final coachId = prefs.getString('coach_id') ?? 'CH-4092';
+    // Launch Coach Dashboard with stored / configured coach identity.
+    final coachName = prefs.getString('coach_name') ?? 'Coach';
+    final academy = prefs.getString('coach_academy') ?? '';
 
     Navigator.pushReplacement(
       context,

@@ -8,11 +8,13 @@ import '../../core/widgets/cyber_glass_backdrop.dart';
 import '../../core/widgets/hexgen_badge.dart';
 import '../../core/widgets/hexgen_button.dart';
 import '../../core/widgets/hexgen_card.dart';
+import '../../models/coach_profile_data.dart';
 import '../../services/demo_state.dart';
 import 'add_player_sheet.dart';
 import 'coach_athlete_sessions_screen.dart';
 import 'coach_feedback_studio_screen.dart';
 import 'coach_login_screen.dart';
+import 'coach_profile_editor_sheets.dart';
 import 'create_squad_sheet.dart';
 import 'dispatch_drill_sheet.dart';
 
@@ -22,16 +24,18 @@ class CoachDashboardScreen extends StatefulWidget {
   final String coachId;
   final int initialIndex;
   final ReviewApi? reviewApi;
+  final ApprovedCoachSummary? initialCloudCoach;
   final Widget Function(BuildContext context, ReviewVideoPlayback playback)?
       studioVideoPlayerBuilder;
 
   const CoachDashboardScreen({
     super.key,
-    this.coachName = 'Coach Madhu',
-    this.academyName = 'HexGen Sports Academy',
-    this.coachId = 'CH-4092',
+    this.coachName = 'Coach',
+    this.academyName = '',
+    this.coachId = '',
     this.initialIndex = 0,
     this.reviewApi,
+    this.initialCloudCoach,
     this.studioVideoPlayerBuilder,
   });
 
@@ -40,11 +44,17 @@ class CoachDashboardScreen extends StatefulWidget {
 }
 
 class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
+  static final RegExp _uuidRegex = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
   final DemoState _demoState = DemoState();
   late final ReviewApi _reviewApi;
   late final bool _ownsReviewApi;
+  late CoachProfileData _profile;
   List<CoachReviewRequest> _reviewRequests = [];
   bool _loadingReviews = false;
+  bool _loadingProfile = false;
   String? _reviewError;
   int _reviewLoadVersion = 0;
 
@@ -69,11 +79,91 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     super.initState();
     _currentIndex = widget.initialIndex;
     _ownsReviewApi = widget.reviewApi == null;
-    _reviewApi = widget.reviewApi ?? ReviewApi();
+
+    final passedUuid = _uuidRegex.hasMatch(widget.coachId.trim())
+        ? widget.coachId.trim()
+        : null;
+    _reviewApi = widget.reviewApi ?? ReviewApi(coachId: passedUuid);
+
+    final effectiveCoachId = widget.coachId.trim().isNotEmpty
+        ? widget.coachId.trim()
+        : _reviewApi.coachId.trim();
+
+    _profile = CoachProfileData(
+      coachId: effectiveCoachId,
+      name: widget.coachName,
+      academyName: widget.academyName,
+    );
+    if (widget.initialCloudCoach != null) {
+      _profile = _profile.mergeCloudSummary(widget.initialCloudCoach!);
+    }
+
     _demoState.addListener(_onStateChanged);
+    _loadCoachProfile();
     if (_reviewApi.isConfigured) {
       _loadReviewRequests();
     }
+  }
+
+  Future<void> _loadCoachProfile() async {
+    final targetId = _profile.coachId.trim().isNotEmpty
+        ? _profile.coachId.trim()
+        : _reviewApi.coachId.trim();
+    if (targetId.isEmpty) return;
+
+    if (mounted) {
+      setState(() => _loadingProfile = true);
+    }
+
+    ApprovedCoachSummary? matchedCloud = widget.initialCloudCoach;
+    if (matchedCloud == null) {
+      try {
+        final coaches = await _reviewApi.fetchApprovedCoaches(limit: 50);
+        for (final coach in coaches) {
+          if (coach.id == targetId || coach.coachCode == targetId) {
+            matchedCloud = coach;
+            break;
+          }
+        }
+      } catch (_) {
+        // Offline or unreachable cloud coaches endpoint — continue with local profile.
+      }
+    }
+
+    final loaded = await CoachProfileStorage.loadForCoach(
+      coachId: targetId,
+      fallbackName: widget.coachName,
+      fallbackAcademy: widget.academyName,
+      cloudCoach: matchedCloud,
+    );
+    if (!mounted) return;
+    setState(() {
+      _profile = loaded;
+      _loadingProfile = false;
+    });
+
+    if (matchedCloud != null) {
+      await CoachProfileStorage.saveForCoach(loaded);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('coach_name', loaded.effectiveName);
+    }
+  }
+
+  Future<void> _saveUpdatedProfile(CoachProfileData updated) async {
+    setState(() => _profile = updated);
+    await CoachProfileStorage.saveForCoach(updated);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('coach_name', updated.effectiveName);
+    await prefs.setString('coach_academy', updated.academyName);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Coach profile saved.'),
+        backgroundColor: Color(0xFF10B981),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 2),
+      ),
+    );
   }
 
   void _onStateChanged() {
@@ -245,6 +335,15 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('is_logged_in', false);
       await prefs.remove('user_role');
+      if (_profile.coachId.isNotEmpty) {
+        await prefs.setString('coach_id', _profile.coachId);
+      }
+      if (_profile.effectiveName.isNotEmpty) {
+        await prefs.setString('coach_name', _profile.effectiveName);
+      }
+      if (_profile.academyName.isNotEmpty) {
+        await prefs.setString('coach_academy', _profile.academyName);
+      }
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(
@@ -288,6 +387,12 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
 
   // ── Top Bar (Clean & Compact, No Overflow, Logout in Profile) ─────────────
   Widget _buildTopBar() {
+    final badgeLabel = _profile.certifications.isNotEmpty
+        ? _profile.certifications.first
+        : (_profile.cloudSpecialization.isNotEmpty
+            ? _profile.cloudSpecialization
+            : (_profile.isCloudSynced ? 'Cloud Coach' : 'Coach Portal'));
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 14, 4),
       child: Row(
@@ -303,45 +408,60 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
             ),
           ),
           const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-            decoration: BoxDecoration(
-              color: const Color(0xFFE0F2FE).withValues(alpha: 0.85),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.8)),
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.verified_user_rounded, size: 11, color: AppTheme.electricBlue),
-                SizedBox(width: 3),
-                Text(
-                  'BCCI Mentor',
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w800,
-                    color: AppTheme.electricBlue,
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE0F2FE).withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.8)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.verified_user_rounded, size: 11, color: AppTheme.electricBlue),
+                  const SizedBox(width: 3),
+                  Flexible(
+                    child: Text(
+                      badgeLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.electricBlue,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           // Coach Avatar -> Profile Tab (where full logout is located)
           GestureDetector(
             onTap: () => setState(() => _currentIndex = 3),
             child: CircleAvatar(
               radius: 16,
               backgroundColor: AppTheme.electricBlue,
-              child: Text(
-                widget.coachName.isNotEmpty ? widget.coachName[0].toUpperCase() : 'C',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w900,
-                  fontFamily: 'Roboto',
-                ),
-              ),
+              backgroundImage: (_profile.profileImageUrl != null &&
+                      _profile.profileImageUrl!.trim().isNotEmpty)
+                  ? NetworkImage(_profile.profileImageUrl!)
+                  : null,
+              child: (_profile.profileImageUrl == null ||
+                      _profile.profileImageUrl!.trim().isEmpty)
+                  ? Text(
+                      _profile.effectiveName.isNotEmpty
+                          ? _profile.effectiveName[0].toUpperCase()
+                          : 'C',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w900,
+                        fontFamily: 'Roboto',
+                      ),
+                    )
+                  : null,
             ),
           ),
         ],
@@ -2438,390 +2558,605 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // PAGE 3: COACH PROFILE & CREDENTIALS (LinkedIn Style - Complete & Rich)
+  // PAGE 3: COACH PROFILE & CREDENTIALS (Cloud Synced + Coach Editable)
   // ═══════════════════════════════════════════════════════════════════════════
   Widget _buildProfilePage() {
-    return ListView(
-      physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
-      children: [
-        // ── 1. LinkedIn Style Header Hero Card ──────────────────────────────
-        Container(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: AppTheme.cardBorderColor),
-            boxShadow: [
-              BoxShadow(
-                color: AppTheme.navyBlue.withValues(alpha: 0.05),
-                blurRadius: 14,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              // Cover banner
-              Container(
-                height: 110,
-                width: double.infinity,
-                decoration: const BoxDecoration(
-                  image: DecorationImage(
-                    image: NetworkImage(
-                      'https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=800&auto=format&fit=crop&q=80',
-                    ),
-                    fit: BoxFit.cover,
-                  ),
+    final pendingCount = _reviewRequests.where((r) => r.isPending).length;
+    final publishedCount = _reviewRequests.where((r) => r.isPublished).length;
+    final specs = _profile.effectiveSpecializations;
+    final hasCloudImage = _profile.profileImageUrl != null &&
+        _profile.profileImageUrl!.trim().isNotEmpty;
+
+    final expText = _profile.experienceYears != null
+        ? '${_profile.experienceYears} Yrs'
+        : '—';
+    final ratingText =
+        (_profile.averageRating != null && _profile.averageRating! > 0)
+            ? '${_profile.averageRating!.toStringAsFixed(1)}★'
+            : '—';
+
+    return RefreshIndicator(
+      onRefresh: _loadCoachProfile,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+        children: [
+          // ── 1. Header Hero Card (Real Cloud + Coach-Edited Fields) ─────────
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: AppTheme.cardBorderColor),
+              boxShadow: [
+                BoxShadow(
+                  color: AppTheme.navyBlue.withValues(alpha: 0.05),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
                 ),
-                child: Container(
-                  decoration: BoxDecoration(
+              ],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                // Cover banner
+                Container(
+                  height: 96,
+                  width: double.infinity,
+                  decoration: const BoxDecoration(
                     gradient: LinearGradient(
-                      colors: [
-                        Colors.black.withValues(alpha: 0.3),
-                        Colors.transparent,
-                        Colors.black.withValues(alpha: 0.6),
-                      ],
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
+                      colors: [Color(0xFF0B1F3A), Color(0xFF0057FF), Color(0xFF00C2FF)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
                     ),
                   ),
+                  child: Stack(
+                    children: [
+                      if (_loadingProfile)
+                        const Positioned(
+                          top: 12,
+                          left: 14,
+                          child: SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      Positioned(
+                        top: 10,
+                        right: 12,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            _profile.isCloudSynced ? 'CLOUD SYNCED' : 'LOCAL PROFILE',
+                            style: const TextStyle(
+                              fontSize: 8.5,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
 
-              // Avatar overlapping banner
-              Transform.translate(
-                offset: const Offset(0, -32),
-                child: Column(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(3),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: AppTheme.electricBlue, width: 2.5),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.1),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
-                      ),
-                      child: const CircleAvatar(
-                        radius: 36,
-                        backgroundImage: NetworkImage(
-                          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
+                // Avatar overlapping banner
+                Transform.translate(
+                  offset: const Offset(0, -32),
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: AppTheme.electricBlue, width: 2.5),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.1),
+                              blurRadius: 8,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: CircleAvatar(
+                          radius: 36,
+                          backgroundColor: AppTheme.iceBlue,
+                          backgroundImage: hasCloudImage
+                              ? NetworkImage(_profile.profileImageUrl!)
+                              : null,
+                          child: !hasCloudImage
+                              ? Text(
+                                  _profile.effectiveName.isNotEmpty
+                                      ? _profile.effectiveName[0].toUpperCase()
+                                      : 'C',
+                                  style: const TextStyle(
+                                    fontSize: 26,
+                                    fontWeight: FontWeight.w900,
+                                    color: AppTheme.electricBlue,
+                                  ),
+                                )
+                              : null,
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
+                      const SizedBox(height: 8),
 
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          widget.coachName,
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                _profile.effectiveName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppTheme.navyBlue,
+                                  fontFamily: 'Roboto',
+                                ),
+                              ),
+                            ),
+                            if (_profile.isCloudSynced) ...[
+                              const SizedBox(width: 6),
+                              const Icon(Icons.verified_rounded, color: AppTheme.electricBlue, size: 18),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Text(
+                          _profile.academyName.trim().isNotEmpty
+                              ? 'ID: ${_profile.shortIdLabel} • ${_profile.academyName}'
+                              : 'ID: ${_profile.shortIdLabel}',
+                          textAlign: TextAlign.center,
                           style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            color: AppTheme.navyBlue,
-                            fontFamily: 'Roboto',
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.slateBlue,
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        const Icon(Icons.verified_rounded, color: AppTheme.electricBlue, size: 18),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'ID: ${widget.coachId} • ${widget.academyName}',
-                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: AppTheme.slateBlue),
-                    ),
-                    const SizedBox(height: 8),
+                      ),
+                      const SizedBox(height: 8),
 
-                    // LinkedIn Tagline / Bio
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 16),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Text(
+                          _profile.tagline.trim().isNotEmpty
+                              ? _profile.tagline
+                              : (_profile.cloudSpecialization.trim().isNotEmpty
+                                  ? _profile.cloudSpecialization
+                                  : 'Tap Edit Profile to add your headline, academy & certifications.'),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: _profile.tagline.trim().isNotEmpty ||
+                                    _profile.cloudSpecialization.trim().isNotEmpty
+                                ? AppTheme.navyBlue
+                                : AppTheme.slateBlue,
+                            height: 1.4,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (_profile.certifications.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          child: Wrap(
+                            alignment: WrapAlignment.center,
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: _profile.certifications
+                                .map(
+                                  (cert) => HexgenBadge(
+                                    label: cert.toUpperCase(),
+                                    variant: HexgenBadgeVariant.primary,
+                                    fontSize: 8.5,
+                                  ),
+                                )
+                                .toList(),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: HexgenButton(
+                          text: 'EDIT PROFILE & BIO',
+                          icon: Icons.edit_rounded,
+                          isOutlined: true,
+                          height: 38,
+                          fontSize: 11,
+                          onPressed: () async {
+                            final updated = await showEditAboutCoachSheet(context, _profile);
+                            if (updated != null) {
+                              await _saveUpdatedProfile(updated);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // Real Career & Live Queue Stats Strip
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppTheme.cardBorderColor),
+              boxShadow: [
+                BoxShadow(
+                  color: AppTheme.navyBlue.withValues(alpha: 0.04),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                _buildCareerStat(expText, 'Experience'),
+                _careerDivider(),
+                _buildCareerStat('$pendingCount', 'Pending'),
+                _careerDivider(),
+                _buildCareerStat(ratingText, 'Rating'),
+                _careerDivider(),
+                _buildCareerStat('$publishedCount', 'Reviews'),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // ── 2. About Coach (Editable) ──────────────────────────────────────
+          HexgenCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.person_pin_rounded, color: AppTheme.electricBlue, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
                       child: Text(
-                        'Ex-First Class Cricketer & BCCI Certified Level-3 Coach. Specializing in High-Speed Batting Biomechanics, Kinetic Chain Sequencing & Match Pressure Conditioning.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 11.5,
+                        'About ${_profile.effectiveName}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
                           color: AppTheme.navyBlue,
-                          height: 1.4,
-                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final updated = await showEditAboutCoachSheet(context, _profile);
+                        if (updated != null) {
+                          await _saveUpdatedProfile(updated);
+                        }
+                      },
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      icon: const Icon(Icons.edit_rounded, size: 14),
+                      label: Text(
+                        _profile.aboutBio.trim().isEmpty ? 'FILL' : 'EDIT',
+                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _profile.aboutBio.trim().isNotEmpty
+                      ? _profile.aboutBio
+                      : 'No bio added yet. Tap Fill to share your coaching background and philosophy.',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: _profile.aboutBio.trim().isNotEmpty
+                        ? AppTheme.navyBlue
+                        : AppTheme.slateBlue,
+                    height: 1.45,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'BIOMECHANICAL SPECIALIZATIONS',
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.slateBlue, letterSpacing: 0.5),
+                ),
+                const SizedBox(height: 8),
+                if (specs.isNotEmpty)
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: specs.map((s) => _SpecChip(s)).toList(),
+                  )
+                else
+                  const Text(
+                    'No specializations added yet.',
+                    style: TextStyle(fontSize: 11, color: AppTheme.slateBlue),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
 
-                    const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        HexgenBadge(
-                          label: 'BCCI LEVEL-3 MENTOR',
-                          variant: HexgenBadgeVariant.volt,
-                          fontSize: 8.5,
+          // ── 3. About the Sessions (Editable) ───────────────────────────────
+          HexgenCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.menu_book_rounded, color: AppTheme.electricBlue, size: 18),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'About the Sessions 📖',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.navyBlue,
                         ),
-                        SizedBox(width: 6),
-                        HexgenBadge(
-                          label: 'AI POSE CERTIFIED',
-                          variant: HexgenBadgeVariant.primary,
-                          fontSize: 8.5,
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final updated = await showEditSessionInfoSheet(context, _profile);
+                        if (updated != null) {
+                          await _saveUpdatedProfile(updated);
+                        }
+                      },
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      icon: const Icon(Icons.edit_rounded, size: 14),
+                      label: Text(
+                        _profile.availability.trim().isEmpty ? 'FILL' : 'EDIT',
+                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                _buildSessionRow(
+                  Icons.calendar_month_rounded,
+                  'Availability',
+                  _profile.availability.trim().isNotEmpty
+                      ? _profile.availability
+                      : 'Not set — tap Fill to add your coaching schedule',
+                ),
+                const Divider(height: 18, color: AppTheme.cardBorderColor),
+                _buildSessionRow(
+                  Icons.group_rounded,
+                  'Target Athletes',
+                  _profile.targetAthletes.trim().isNotEmpty
+                      ? _profile.targetAthletes
+                      : 'Not set',
+                ),
+                const Divider(height: 18, color: AppTheme.cardBorderColor),
+                _buildSessionRow(
+                  Icons.video_camera_front_rounded,
+                  'Session Formats',
+                  _profile.sessionFormats.trim().isNotEmpty
+                      ? _profile.sessionFormats
+                      : 'Not set',
+                ),
+                const Divider(height: 18, color: AppTheme.cardBorderColor),
+                _buildSessionRow(
+                  Icons.location_on_rounded,
+                  'Coaching Locations',
+                  _profile.coachingLocations.trim().isNotEmpty
+                      ? _profile.coachingLocations
+                      : 'Not set',
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // ── 4. Fee & Packages (Editable) ───────────────────────────────────
+          HexgenCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.payments_rounded, color: Color(0xFF10B981), size: 18),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Fee & Packages 💸',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.navyBlue,
                         ),
-                      ],
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final updated = await showEditFeePackageSheet(context, _profile);
+                        if (updated != null) {
+                          await _saveUpdatedProfile(updated);
+                        }
+                      },
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      icon: const Icon(Icons.add_rounded, size: 16),
+                      label: const Text(
+                        'ADD',
+                        style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (_profile.feePackages.isEmpty)
+                  const Text(
+                    'No fee packages added yet. Tap Add to configure your review & coaching fees.',
+                    style: TextStyle(fontSize: 11.5, color: AppTheme.slateBlue, height: 1.35),
+                  )
+                else
+                  ..._profile.feePackages.asMap().entries.map((entry) {
+                    final idx = entry.key;
+                    final pkg = entry.value;
+                    return Padding(
+                      padding: EdgeInsets.only(
+                        bottom: idx == _profile.feePackages.length - 1 ? 0 : 10,
+                      ),
+                      child: GestureDetector(
+                        onTap: () async {
+                          final updated = await showEditFeePackageSheet(
+                            context,
+                            _profile,
+                            editIndex: idx,
+                          );
+                          if (updated != null) {
+                            await _saveUpdatedProfile(updated);
+                          }
+                        },
+                        child: _buildPackageCard(
+                          title: pkg.title,
+                          tag: pkg.tag,
+                          price: pkg.price,
+                          features: pkg.features,
+                          isHighlighted: pkg.isHighlighted,
+                        ),
+                      ),
+                    );
+                  }),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // ── 5. Awards & Recognitions (Editable) ────────────────────────────
+          HexgenCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.school_rounded, color: Color(0xFFF59E0B), size: 18),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Awards & Recognitions 🎓',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.navyBlue,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final updated = await showEditAwardsSheet(context, _profile);
+                        if (updated != null) {
+                          await _saveUpdatedProfile(updated);
+                        }
+                      },
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      icon: const Icon(Icons.edit_rounded, size: 14),
+                      label: Text(
+                        _profile.awards.isEmpty ? 'FILL' : 'EDIT',
+                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (_profile.awards.isEmpty)
+                  const Text(
+                    'No awards or certifications added yet. Tap Fill to list your achievements.',
+                    style: TextStyle(fontSize: 11.5, color: AppTheme.slateBlue, height: 1.35),
+                  )
+                else
+                  ..._profile.awards.map(_buildAwardItem),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          Text(
+            _profile.isCloudSynced
+                ? 'Cloud identity synced from Admin Panel • Filled profile details are saved on this device.'
+                : 'Profile details are saved on this device for this coach ID.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 10.5, color: AppTheme.slateBlue),
+          ),
+          const SizedBox(height: 16),
+
+          // DIRECT LOG OUT BUTTON
+          Container(
+            width: double.infinity,
+            height: 48,
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFFECACA), width: 1.2),
+            ),
+            child: Material(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                onTap: _logout,
+                borderRadius: BorderRadius.circular(14),
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
+                    SizedBox(width: 8),
+                    Text(
+                      'LOG OUT OF COACH PORTAL',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFFEF4444),
+                        letterSpacing: 0.4,
+                      ),
                     ),
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // Coaching Career Stats Strip
-        Container(
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppTheme.cardBorderColor),
-            boxShadow: [
-              BoxShadow(
-                color: AppTheme.navyBlue.withValues(alpha: 0.04),
-                blurRadius: 10,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              _buildCareerStat('12+ Yrs', 'Experience'),
-              _careerDivider(),
-              _buildCareerStat('184', 'Trained'),
-              _careerDivider(),
-              _buildCareerStat('4.9★', 'Rating'),
-              _careerDivider(),
-              _buildCareerStat('520+', 'Reviews'),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // ── 2. About Coach ──────────────────────────────────────────────────
-        HexgenCard(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.person_pin_rounded, color: AppTheme.electricBlue, size: 18),
-                  const SizedBox(width: 8),
-                  Text(
-                    'About ${widget.coachName}',
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.navyBlue,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                "Dedicated Cricket Mentor and Biomechanics Analyst with over 12 years of hands-on coaching across professional academies and Ranji Trophy camps.\n\n"
-                "My coaching philosophy blends physical movement precision with cognitive game awareness. Rather than reshaping your natural style, I use high-speed pose telemetry and video breakdowns to isolate power leaks, correct bat-swing arcs, and build rock-solid foundation balance.",
-                style: TextStyle(fontSize: 11.5, color: AppTheme.navyBlue, height: 1.45, fontWeight: FontWeight.w400),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'BIOMECHANICAL SPECIALIZATIONS',
-                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.slateBlue, letterSpacing: 0.5),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: const [
-                  _SpecChip('Batting Biomechanics'),
-                  _SpecChip('High Elbow Alignment'),
-                  _SpecChip('Pace In-Swing Reaction'),
-                  _SpecChip('Kinetic Chain Sync'),
-                  _SpecChip('Slow-Mo Video Telemetry'),
-                  _SpecChip('Footwork & Stance Stride'),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // ── 3. About the Sessions 📖 ─────────────────────────────────────────
-        HexgenCard(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.menu_book_rounded, color: AppTheme.electricBlue, size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'About the Sessions 📖',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.navyBlue,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              _buildSessionRow(
-                Icons.calendar_month_rounded,
-                'Availability',
-                'Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday',
-              ),
-              const Divider(height: 18, color: AppTheme.cardBorderColor),
-              _buildSessionRow(
-                Icons.group_rounded,
-                'Target Athletes',
-                'Junior (U-15), Senior (U-19), Professional League Batsmen',
-              ),
-              const Divider(height: 18, color: AppTheme.cardBorderColor),
-              _buildSessionRow(
-                Icons.video_camera_front_rounded,
-                'Session Formats',
-                '1-on-1 AI Net Sessions, Video Biomechanical Reviews, Live Zoom Mentorship',
-              ),
-              const Divider(height: 18, color: AppTheme.cardBorderColor),
-              _buildSessionRow(
-                Icons.location_on_rounded,
-                'Coaching Locations',
-                'HexGen Cricket Arena (Chennai), Hybrid AI Lanes, Online Remote Reviews',
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // ── 4. Fee & Packages 💸 ─────────────────────────────────────────────
-        HexgenCard(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.payments_rounded, color: Color(0xFF10B981), size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'Fee & Packages 💸',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.navyBlue,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              _buildPackageCard(
-                title: 'Standard Video Delivery Review',
-                tag: 'MOST POPULAR',
-                price: '₹799 / Review',
-                features: [
-                  'Frame-by-frame pose skeleton breakdown',
-                  'Voice memo & detailed posture verification',
-                  'Custom shadow practice drill assignment',
-                ],
-                isHighlighted: true,
-              ),
-              const SizedBox(height: 10),
-              _buildPackageCard(
-                title: 'Monthly Intensive Mentorship',
-                tag: 'COMPLETE ACCESS',
-                price: '₹3,499 / Month',
-                features: [
-                  'Up to 8 in-depth delivery & net reviews',
-                  'Weekly 1-on-1 video call analysis',
-                  'Customized training drill program & tracking',
-                ],
-                isHighlighted: false,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // ── 5. Awards & Recognitions 🎓 ──────────────────────────────────────
-        HexgenCard(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.school_rounded, color: Color(0xFFF59E0B), size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'Awards & Recognitions 🎓',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.navyBlue,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              _buildAwardItem('BCCI Level-3 High Performance Certified Coach (2018)'),
-              _buildAwardItem('TNCA Senior League Best Technical Mentor of the Year (2022)'),
-              _buildAwardItem('Ex-Ranji Trophy Top-Order Batsman with 48 First-Class Caps'),
-              _buildAwardItem('Author: "The Biomechanics of Power Hitting in T20"'),
-            ],
-          ),
-        ),
-        const SizedBox(height: 20),
-
-        // DIRECT LOG OUT BUTTON
-        Container(
-          width: double.infinity,
-          height: 48,
-          decoration: BoxDecoration(
-            color: const Color(0xFFFEF2F2),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xFFFECACA), width: 1.2),
-          ),
-          child: Material(
-            color: Colors.transparent,
-            borderRadius: BorderRadius.circular(14),
-            child: InkWell(
-              onTap: _logout,
-              borderRadius: BorderRadius.circular(14),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'LOG OUT OF COACH PORTAL',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFFEF4444),
-                      letterSpacing: 0.4,
-                    ),
-                  ),
-                ],
-              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
