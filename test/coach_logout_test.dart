@@ -30,20 +30,37 @@ class _MockHttpClient implements HttpClient {
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
-    if (method.toUpperCase() == 'POST' &&
-        url.path == '/api/v1/coach/auth/login') {
+    final upper = method.toUpperCase();
+    if (upper == 'POST' && url.path == '/api/v1/coach/login') {
       final bytes = utf8.encode(
         jsonEncode({
-          'status': 'approved',
+          'access_token': 'jwt-123',
+          'token_type': 'bearer',
+          'expires_in': 3600,
           'coach_id': 'fbc0fe8f-61b2-5978-ac6d-9aebbb695635',
-          'coach': {
-            'id': 'fbc0fe8f-61b2-5978-ac6d-9aebbb695635',
-            'name': 'Kavin',
-            'display_name': 'Coach Kavin',
-            'academy_name': 'HexGen Sports Academy',
-          },
         }),
       );
+      return _MockHttpClientRequest(bytes);
+    }
+    if (upper == 'GET' &&
+        (url.path == '/api/v1/coach/profile' ||
+            url.path ==
+                '/api/v1/player/coaches/fbc0fe8f-61b2-5978-ac6d-9aebbb695635')) {
+      final bytes = utf8.encode(
+        jsonEncode({
+          'id': 'fbc0fe8f-61b2-5978-ac6d-9aebbb695635',
+          'name': 'Kavin',
+          'display_name': 'Coach Kavin',
+          'phone': '9876543210',
+          'email': 'kavin@hexgen.in',
+          'specialization': 'Fast Bowling & Pace Analysis',
+          'experience_years': 4,
+        }),
+      );
+      return _MockHttpClientRequest(bytes);
+    }
+    if (upper == 'GET' && url.path == '/api/v1/player/coaches') {
+      final bytes = utf8.encode(jsonEncode({'items': []}));
       return _MockHttpClientRequest(bytes);
     }
     return _MockHttpClientRequest(_transparentPng);
@@ -169,7 +186,10 @@ void main() {
   testWidgets(
       'Coach logout navigates to CoachLoginScreen and sign in returns to dashboard',
       (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({'is_logged_in': true});
+    SharedPreferences.setMockInitialValues({
+      'is_logged_in': true,
+      'coach_access_token': 'old-token',
+    });
 
     await tester.pumpWidget(
       const MaterialApp(
@@ -201,11 +221,11 @@ void main() {
     expect(find.byType(CoachLoginScreen), findsOneWidget);
     final prefsAfterLogout = await SharedPreferences.getInstance();
     expect(prefsAfterLogout.getBool('is_logged_in'), isFalse);
+    expect(prefsAfterLogout.getString('coach_access_token'), isNull);
 
     await tester.enterText(
-      find.widgetWithText(
-          TextFormField, 'e.g. 9876543210 or coach@hexgen.in'),
-      'coach@hexgen.in',
+      find.widgetWithText(TextFormField, 'e.g. 9876543210'),
+      '9876543210',
     );
     await tester.enterText(
       find.widgetWithText(TextFormField, 'Enter 4-digit PIN'),
@@ -221,5 +241,6 @@ void main() {
     expect(find.byType(CoachDashboardScreen), findsOneWidget);
     final prefsAfterLogin = await SharedPreferences.getInstance();
     expect(prefsAfterLogin.getBool('is_logged_in'), isTrue);
+    expect(prefsAfterLogin.getString('coach_access_token'), 'jwt-123');
   });
 }

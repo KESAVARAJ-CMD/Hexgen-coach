@@ -9,6 +9,8 @@ Future<CoachProfileData?> showEditAboutCoachSheet(
   CoachProfileData current,
 ) {
   final displayNameCtrl = TextEditingController(text: current.effectiveName);
+  final primarySpecCtrl =
+      TextEditingController(text: current.cloudSpecialization);
   final academyCtrl = TextEditingController(text: current.academyName);
   final taglineCtrl = TextEditingController(text: current.tagline);
   final expCtrl = TextEditingController(
@@ -24,19 +26,23 @@ Future<CoachProfileData?> showEditAboutCoachSheet(
     backgroundColor: Colors.transparent,
     builder: (ctx) => _EditorSheetWrapper(
       title: 'EDIT COACH PROFILE & BIO',
-      subtitle: 'Fill your coaching headline, experience, bio, and specializations.',
+      subtitle:
+          'Display name, specialization, philosophy, experience & bio sync to cloud when signed in.',
       children: [
         _field('Display Name', displayNameCtrl, hint: 'e.g., Coach Kavin'),
-        _field('Academy / Arena', academyCtrl, hint: 'e.g., HexGen Cricket Arena'),
-        _field('Headline / Tagline', taglineCtrl,
-            maxLines: 2, hint: 'e.g., Batting & Pace Biomechanics Specialist'),
+        _field('Primary Specialization', primarySpecCtrl,
+            hint: 'e.g., Fast Bowling & Pace Analysis'),
+        _field('Coaching Philosophy / Headline', taglineCtrl,
+            maxLines: 2,
+            hint: 'e.g., Blending biomechanical precision with match awareness'),
         _field('Experience (Years)', expCtrl,
             keyboardType: TextInputType.number, hint: 'e.g., 5'),
+        _field('About Coach (Bio)', bioCtrl,
+            maxLines: 4, hint: 'Describe your coaching experience and philosophy...'),
+        _field('Academy / Arena', academyCtrl, hint: 'e.g., HexGen Cricket Arena'),
         _field('Certifications (comma separated)', certsCtrl,
             hint: 'e.g., BCCI Level-2, AI Pose Certified'),
-        _field('About Coach (Bio & Philosophy)', bioCtrl,
-            maxLines: 4, hint: 'Describe your coaching experience and philosophy...'),
-        _field('Specializations (comma separated)', specsCtrl,
+        _field('Additional Specializations (comma separated)', specsCtrl,
             hint: 'e.g., Footwork, High Elbow Drive, Seam Position'),
         const SizedBox(height: 8),
         HexgenButton(
@@ -44,11 +50,15 @@ Future<CoachProfileData?> showEditAboutCoachSheet(
           icon: Icons.check_circle_rounded,
           onPressed: () {
             final parsedExp = int.tryParse(expCtrl.text.trim());
+            final clampedExp = parsedExp != null
+                ? parsedExp.clamp(0, 100)
+                : current.experienceYears;
             final updated = current.copyWith(
               displayName: displayNameCtrl.text.trim(),
+              cloudSpecialization: primarySpecCtrl.text.trim(),
               academyName: academyCtrl.text.trim(),
               tagline: taglineCtrl.text.trim(),
-              experienceYears: parsedExp ?? current.experienceYears,
+              experienceYears: clampedExp,
               certifications: _splitCommaList(certsCtrl.text),
               aboutBio: bioCtrl.text.trim(),
               specializations: _splitCommaList(specsCtrl.text),
@@ -275,7 +285,7 @@ Widget _field(
         TextField(
           controller: controller,
           maxLines: maxLines,
-          keyboardType: keyboardType,
+          keyboardType: maxLines > 1 ? TextInputType.multiline : keyboardType,
           decoration: InputDecoration(
             hintText: hint,
             filled: true,

@@ -1,138 +1,91 @@
-# Coach Sign Up, Admin Approval & Sign In API Spec
+# Coach Sign Up, Admin Approval, Sign In & Cloud Profile API (Live Option A)
 
-Currently `https://webapi.hexgen.in` provides `GET /api/v1/player/coaches` (approved coaches list) and `/api/v1/coach/review-requests`, while `/api/auth/*` is Admin-only.
-
-The Coach App now implements full **Sign Up -> Admin Approval Queue -> Mobile/Email + PIN Sign In** wired to the 3 endpoints below. Implement these routes on the backend and wire the pending coach applications into the Admin Panel.
+`https://webapi.hexgen.in` now serves the live Option A Coach Authentication & Cloud Profile endpoints verified via `/openapi.json`. The Flutter Coach App (`ReviewApi`, `CoachLoginScreen`, `CoachDashboardScreen`) is wired directly to these live endpoints.
 
 ---
 
-## 1. New Coach Sign Up (Submits Full Coach Data to Admin Queue)
+## 1. New Coach Sign Up (Application Queue)
 
-`POST /api/v1/coach/auth/signup`
+`POST /api/v1/coach-applications`
 
-### Request Body (`application/json`)
+### Request Body (`CoachApplicationCreate`, `additionalProperties: false`)
 ```json
 {
-  "name": "Kavin Kumar",
-  "display_name": "Coach Kavin",
-  "phone": "9876543210",
+  "full_name": "Kavin Kumar",
   "email": "kavin@hexgen.in",
-  "pin": "1234",
-  "academy_name": "HexGen Cricket Arena",
-  "coaching_locations": "Chennai Turf Arena & Online",
-  "specialization": "Fast Bowling & Pace Analysis",
-  "experience_years": 4,
-  "bio": "Ex-state pace bowler specializing in release mechanics and run-up rhythm.",
-  "certifications": ["BCCI Level-2", "AI Pose Certified"],
-  "specializations": ["Seam Position", "Front Foot Brace"],
-  "availability": "Mon - Sat • 6:00 AM - 8:00 PM",
-  "target_athletes": "U-15, U-19, Club Bowlers",
-  "session_formats": "Video Reviews, 1-on-1 Net Sessions",
-  "awards": ["State League Mentor 2024"]
+  "mobile_number": "9876543210",
+  "pin": "1234"
 }
 ```
 
-### Expected Response (`201 Created` or `200 OK`)
+### Response (`201 Created`)
 ```json
 {
-  "request_id": "app-uuid-or-id",
-  "status": "pending",
-  "identifier": "9876543210",
-  "message": "Application sent to Admin Panel for approval."
+  "application_id": "app-uuid",
+  "application_status": "pending",
+  "submitted_at": "2026-12-09T11:20:00Z",
+  "message": "Your application is being processed."
 }
 ```
-- Hash `pin` securely server-side (bcrypt/argon2) — never return `pin`.
-- Reject duplicate phone/email cleanly with `409 Conflict` and `{"detail": "..."}`.
 
 ---
 
-## 2. Admin Panel Approval Flow
+## 2. Poll Application Approval Status
 
-When Admin opens the Coach Requests queue in Admin Panel and clicks **Approve**:
-1. Mark the request `status = "approved"`.
-2. Insert/activate the coach record in `coaches` (with `status = "active"` / `is_approved = true`) so:
-   - The Coach can log in via `POST /api/v1/coach/auth/login`
-   - The Player App sees the coach immediately in `GET /api/v1/player/coaches`!
+`GET /api/v1/coach-applications/{application_id}/status`
 
-When Admin clicks **Reject**:
-- Mark `status = "rejected"` and optionally store `rejection_reason` returned in `message`.
-
----
-
-## 3. Coach Sign In (Mobile Number or Email + PIN)
-
-`POST /api/v1/coach/auth/login`
-
-### Request Body (`application/json`)
+### Response (`200 OK`)
 ```json
 {
-  "identifier": "9876543210",
+  "application_id": "app-uuid",
+  "application_status": "pending",
+  "submitted_at": "2026-12-09T11:20:00Z",
+  "updated_at": "2026-12-09T11:25:00Z"
+}
+```
+Supported `application_status` values: `pending`, `under_review`, `needs_documents`, `approved`, `rejected`, `withdrawn`.
+
+---
+
+## 3. Coach Sign In (Mobile Number + PIN)
+
+`POST /api/v1/coach/login`
+
+### Request Body (`CoachLogin`)
+```json
+{
   "phone": "9876543210",
   "pin": "1234"
 }
 ```
-*(When user enters an email, `email` is sent instead of `phone`, alongside `identifier`.)*
 
-### Expected Responses
-- **Approved Coach (`200 OK`):**
+### Response (`200 OK`)
 ```json
 {
-  "status": "approved",
-  "coach_id": "fbc0fe8f-61b2-5978-ac6d-9aebbb695635",
-  "access_token": "<optional-jwt>",
-  "coach": {
-    "id": "fbc0fe8f-61b2-5978-ac6d-9aebbb695635",
-    "name": "Kavin Kumar",
-    "display_name": "Coach Kavin",
-    "coach_code": "KV-101",
-    "phone": "9876543210",
-    "email": "kavin@hexgen.in",
-    "academy_name": "HexGen Cricket Arena",
-    "coaching_locations": "Chennai Turf Arena & Online",
-    "specialization": "Fast Bowling & Pace Analysis",
-    "experience_years": 4,
-    "bio": "Ex-state pace bowler specializing in release mechanics and run-up rhythm.",
-    "certifications": ["BCCI Level-2", "AI Pose Certified"],
-    "specializations": ["Seam Position", "Front Foot Brace"],
-    "availability": "Mon - Sat • 6:00 AM - 8:00 PM",
-    "target_athletes": "U-15, U-19, Club Bowlers",
-    "session_formats": "Video Reviews, 1-on-1 Net Sessions",
-    "awards": ["State League Mentor 2024"],
-    "profile_image_url": null,
-    "average_rating": 4.8
-  }
+  "access_token": "<jwt>",
+  "token_type": "bearer",
+  "expires_in": 3600,
+  "coach_id": "fbc0fe8f-61b2-5978-ac6d-9aebbb695635"
 }
 ```
-- **Still Pending Admin Approval (`200 OK` or `403 Forbidden`):**
-```json
-{
-  "status": "pending",
-  "request_id": "app-uuid-or-id",
-  "identifier": "9876543210",
-  "message": "Your coach application is pending Admin Panel approval."
-}
-```
-- **Rejected (`200 OK` or `403 Forbidden`):**
-```json
-{
-  "status": "rejected",
-  "request_id": "app-uuid-or-id",
-  "identifier": "9876543210",
-  "message": "Please upload a valid coaching certificate and re-apply."
-}
-```
-- **Invalid Credentials (`401 Unauthorized`):**
-```json
-{
-  "detail": "Invalid mobile/email or PIN."
-}
-```
+*Note: Existing Admin-provisioned coaches without a PIN yet require setting an initial PIN via `POST /api/v1/coach/admin/{coach_id}/initial-pin` before signing in with Phone + PIN (or can use Quick UUID Access).*
 
 ---
 
-## 4. Check Approval Status (Polling / Refresh Button)
+## 4. Authenticated Cloud Coach Profile (`Bearer` JWT)
 
-`GET /api/v1/coach/auth/status?identifier=9876543210&request_id=app-uuid-or-id`
+- **Fetch Profile:** `GET /api/v1/coach/profile` (`Authorization: Bearer <access_token>`)
+- **Public Profile Fallback:** `GET /api/v1/player/coaches/{coach_id}`
+- **Update Profile:** `PUT /api/v1/coach/profile` (`Authorization: Bearer <access_token>`)
 
-### Expected Response (`200 OK`)
-- Same JSON structure as Login (`status: "pending" | "approved" | "rejected"`, plus `coach_id` & `coach` object when `approved`).
+### Request Body (`CoachPublicProfileUpdate`, `additionalProperties: false`)
+```json
+{
+  "display_name": "Coach Kavin",
+  "bio": "Ex-state pace bowler specializing in release mechanics.",
+  "specialization": "Fast Bowling & Pace Analysis",
+  "experience_years": 4,
+  "coaching_philosophy": "Blending biomechanical precision with match awareness."
+}
+```
+Extended coach-app fields (`Academy`, `Certifications`, `About the Sessions`, `Fee & Packages`, `Awards`) are persisted per `coach_id` on the device via `SharedPreferences`.

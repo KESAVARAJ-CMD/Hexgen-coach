@@ -82,6 +82,7 @@ class _AuthGateState extends State<AuthGate> {
     // Launch Coach Dashboard with stored / configured coach identity.
     final coachName = prefs.getString('coach_name') ?? 'Coach';
     final academy = prefs.getString('coach_academy') ?? '';
+    final accessToken = prefs.getString('coach_access_token');
 
     Navigator.pushReplacement(
       context,
@@ -90,6 +91,7 @@ class _AuthGateState extends State<AuthGate> {
           coachName: coachName,
           academyName: academy,
           coachId: coachId,
+          accessToken: accessToken,
         ),
       ),
     );

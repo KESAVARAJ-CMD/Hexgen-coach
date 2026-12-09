@@ -13,116 +13,174 @@ import 'package:shared_preferences/shared_preferences.dart';
 const _kavinUuid = 'fbc0fe8f-61b2-5978-ac6d-9aebbb695635';
 const _kesavUuid = '8f7348ab-1111-4111-8111-111111111111';
 const _newCoachUuid = '99999999-2222-4222-8222-222222222222';
+const _appUuid = 'aaaa1111-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 
 MockClient _buildCloudMockClient({
   bool approveOnSecondStatusCheck = false,
   void Function(Map<String, dynamic> body)? onLoginBody,
   void Function(Map<String, dynamic> body)? onSignupBody,
+  void Function(Map<String, dynamic> body, String? authHeader)? onProfileUpdate,
 }) {
   int statusCalls = 0;
+
+  final kavinProfile = <String, dynamic>{
+    'id': _kavinUuid,
+    'name': 'Kavin',
+    'display_name': 'Coach Kavin',
+    'coach_code': 'KV-101',
+    'phone': '9876543210',
+    'email': 'kavin@hexgen.in',
+    'specialization': 'Fast Bowling & Pace Analysis',
+    'experience_years': 4,
+    'bio': '',
+    'coaching_philosophy': '',
+    'profile_image_url': null,
+    'average_rating': 4.8,
+  };
+
+  final kesavProfile = <String, dynamic>{
+    'id': _kesavUuid,
+    'name': 'kesav',
+    'display_name': 'Coach Kesav',
+    'coach_code': 'KS-202',
+    'specialization': 'Batting Biomechanics',
+    'experience_years': 6,
+    'bio': 'Cloud batting specialist bio',
+    'coaching_philosophy': 'Balance and alignment first.',
+    'profile_image_url': null,
+    'average_rating': 4.6,
+  };
+
+  final saranProfile = <String, dynamic>{
+    'id': _newCoachUuid,
+    'name': 'Saran Raj',
+    'display_name': 'Coach Saran',
+    'coach_code': 'SR-303',
+    'phone': '9123456780',
+    'email': 'saran@hexgen.in',
+    'specialization': 'Spin & Drift Mechanics',
+    'experience_years': 7,
+    'bio': 'Off-spin drift & release coach.',
+    'profile_image_url': null,
+    'average_rating': 0,
+  };
 
   return MockClient((http.Request request) async {
     if (request.method == 'GET' &&
         request.url.path == '/api/v1/player/coaches') {
       return http.Response(
         jsonEncode({
-          'items': [
-            {
-              'id': _kavinUuid,
-              'name': 'Kavin',
-              'display_name': 'Coach Kavin',
-              'coach_code': 'KV-101',
-              'specialization': 'Fast Bowling & Pace Analysis',
-              'experience_years': 4,
-              'bio': '',
-              'profile_image_url': null,
-              'average_rating': 4.8,
-            },
-            {
-              'id': _kesavUuid,
-              'name': 'kesav',
-              'display_name': 'Coach Kesav',
-              'coach_code': 'KS-202',
-              'specialization': 'Batting Biomechanics',
-              'experience_years': 6,
-              'bio': 'Cloud batting specialist bio',
-              'profile_image_url': null,
-              'average_rating': 4.6,
-            },
-          ],
+          'items': [kavinProfile, kesavProfile],
         }),
         200,
-      );
-    }
-
-    if (request.method == 'POST' &&
-        request.url.path == '/api/v1/coach/auth/login') {
-      final body = jsonDecode(request.body) as Map<String, dynamic>;
-      onLoginBody?.call(body);
-      return http.Response(
-        jsonEncode({
-          'status': 'approved',
-          'coach_id': _kavinUuid,
-          'access_token': 'demo-jwt-token',
-          'coach': {
-            'id': _kavinUuid,
-            'name': 'Kavin',
-            'display_name': 'Coach Kavin',
-            'coach_code': 'KV-101',
-            'phone': '9876543210',
-            'email': 'kavin@hexgen.in',
-            'academy_name': 'HexGen Pace Lab',
-            'specialization': 'Fast Bowling & Pace Analysis',
-            'experience_years': 4,
-            'average_rating': 4.8,
-          },
-        }),
-        200,
-      );
-    }
-
-    if (request.method == 'POST' &&
-        request.url.path == '/api/v1/coach/auth/signup') {
-      final body = jsonDecode(request.body) as Map<String, dynamic>;
-      onSignupBody?.call(body);
-      return http.Response(
-        jsonEncode({
-          'request_id': 'req-signup-1',
-          'status': 'pending',
-          'identifier': body['phone'] ?? body['email'],
-          'message': 'Submitted to Admin Panel queue.',
-        }),
-        201,
       );
     }
 
     if (request.method == 'GET' &&
-        request.url.path == '/api/v1/coach/auth/status') {
-      statusCalls++;
-      if (!approveOnSecondStatusCheck || statusCalls == 1) {
+        request.url.path == '/api/v1/player/coaches/$_kavinUuid') {
+      return http.Response(jsonEncode(kavinProfile), 200);
+    }
+
+    if (request.method == 'GET' &&
+        request.url.path == '/api/v1/player/coaches/$_kesavUuid') {
+      return http.Response(jsonEncode(kesavProfile), 200);
+    }
+
+    if (request.method == 'POST' && request.url.path == '/api/v1/coach/login') {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      onLoginBody?.call(body);
+      final phone = (body['phone'] ?? '').toString();
+      if (phone == '9123456780') {
         return http.Response(
           jsonEncode({
-            'request_id': 'req-signup-1',
-            'status': 'pending',
-            'identifier': '9123456780',
-            'message': 'Waiting for Admin approval.',
+            'access_token': 'saran-jwt-token',
+            'token_type': 'bearer',
+            'expires_in': 3600,
+            'coach_id': _newCoachUuid,
           }),
           200,
         );
       }
       return http.Response(
         jsonEncode({
-          'request_id': 'req-signup-1',
-          'status': 'approved',
-          'coach_id': _newCoachUuid,
-          'coach': {
-            'id': _newCoachUuid,
-            'name': 'Saran Raj',
-            'display_name': 'Coach Saran',
-            'specialization': 'Spin & Drift Mechanics',
-            'experience_years': 7,
-            'average_rating': 0,
-          },
+          'access_token': 'kavin-jwt-token',
+          'token_type': 'bearer',
+          'expires_in': 3600,
+          'coach_id': _kavinUuid,
+        }),
+        200,
+      );
+    }
+
+    if (request.method == 'GET' &&
+        request.url.path == '/api/v1/coach/profile') {
+      final auth = request.headers['Authorization'] ?? '';
+      if (auth.contains('saran-jwt-token')) {
+        return http.Response(jsonEncode(saranProfile), 200);
+      }
+      if (auth.contains('kavin-jwt-token')) {
+        return http.Response(jsonEncode(kavinProfile), 200);
+      }
+      return http.Response(jsonEncode({'detail': 'Unauthorized'}), 401);
+    }
+
+    if (request.method == 'PUT' &&
+        request.url.path == '/api/v1/coach/profile') {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      onProfileUpdate?.call(body, request.headers['Authorization']);
+      if (body['display_name'] != null) {
+        kavinProfile['display_name'] = body['display_name'];
+      }
+      if (body['bio'] != null) {
+        kavinProfile['bio'] = body['bio'];
+      }
+      if (body['specialization'] != null) {
+        kavinProfile['specialization'] = body['specialization'];
+      }
+      if (body['experience_years'] != null) {
+        kavinProfile['experience_years'] = body['experience_years'];
+      }
+      if (body['coaching_philosophy'] != null) {
+        kavinProfile['coaching_philosophy'] = body['coaching_philosophy'];
+      }
+      return http.Response(jsonEncode(kavinProfile), 200);
+    }
+
+    if (request.method == 'POST' &&
+        request.url.path == '/api/v1/coach-applications') {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      onSignupBody?.call(body);
+      return http.Response(
+        jsonEncode({
+          'application_id': _appUuid,
+          'application_status': 'pending',
+          'submitted_at': '2026-12-09T11:20:00Z',
+          'message': 'Your application is being processed.',
+        }),
+        201,
+      );
+    }
+
+    if (request.method == 'GET' &&
+        request.url.path == '/api/v1/coach-applications/$_appUuid/status') {
+      statusCalls++;
+      if (!approveOnSecondStatusCheck || statusCalls == 1) {
+        return http.Response(
+          jsonEncode({
+            'application_id': _appUuid,
+            'application_status': 'pending',
+            'submitted_at': '2026-12-09T11:20:00Z',
+            'updated_at': '2026-12-09T11:21:00Z',
+          }),
+          200,
+        );
+      }
+      return http.Response(
+        jsonEncode({
+          'application_id': _appUuid,
+          'application_status': 'approved',
+          'submitted_at': '2026-12-09T11:20:00Z',
+          'updated_at': '2026-12-09T11:25:00Z',
         }),
         200,
       );
@@ -226,6 +284,7 @@ void main() {
       expect(find.text('6 Yrs'), findsOneWidget);
       expect(find.text('4.6★'), findsOneWidget);
       expect(find.text('Cloud batting specialist bio'), findsOneWidget);
+      expect(find.text('Balance and alignment first.'), findsOneWidget);
       expect(find.text('Batting Biomechanics'), findsWidgets);
 
       // Ensure zero hardcoded Coach Ken / fake stats mock values appear
@@ -254,7 +313,7 @@ void main() {
   );
 
   testWidgets(
-    'Coach Sign In with mobile number and PIN logs into dashboard with backend coach profile',
+    'Coach Sign In with mobile number and PIN hits /api/v1/coach/login and loads /api/v1/coach/profile',
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       Map<String, dynamic>? capturedLogin;
@@ -277,8 +336,7 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.enterText(
-        find.widgetWithText(
-            TextFormField, 'e.g. 9876543210 or coach@hexgen.in'),
+        find.widgetWithText(TextFormField, 'e.g. 9876543210'),
         '9876543210',
       );
       await tester.enterText(
@@ -292,9 +350,7 @@ void main() {
       await tester.tap(signInFinder);
       await tester.pumpAndSettle();
 
-      expect(capturedLogin?['identifier'], '9876543210');
-      expect(capturedLogin?['phone'], '9876543210');
-      expect(capturedLogin?['pin'], '1234');
+      expect(capturedLogin, {'phone': '9876543210', 'pin': '1234'});
       expect(find.byType(CoachDashboardScreen), findsOneWidget);
 
       await tester.tap(find.text('Profile'));
@@ -306,7 +362,7 @@ void main() {
   );
 
   testWidgets(
-    'New Coach Sign Up sends full profile to Admin, waits for approval, and logs in once approved',
+    'New Coach Sign Up posts strict CoachApplicationCreate to /api/v1/coach-applications, polls status, and auto-signs in once approved',
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       Map<String, dynamic>? capturedSignup;
@@ -343,23 +399,10 @@ void main() {
       }
 
       await enter('e.g. Kavin Kumar', 'Saran Raj');
-      await enter('e.g. Coach Kavin', 'Coach Saran');
-      await enter('e.g. 9876543210', '9123456780');
       await enter('e.g. coach@hexgen.in', 'saran@hexgen.in');
+      await enter('e.g. 9876543210', '9123456780');
       await enter('4 digits', '4321');
       await enter('Re-enter', '4321');
-      await enter('e.g. HexGen Cricket Arena', 'Spin Lab Chennai');
-      await enter('e.g. Chennai Turf Arena & Online', 'Chennai Turf');
-      await enter('e.g. Fast Bowling & Pace Analysis', 'Spin & Drift Mechanics');
-      await enter('e.g. 5', '7');
-      await enter('e.g. BCCI Level-2, AI Pose Certified', 'BCCI Level-2');
-      await enter(
-        'Share your playing background, coaching style & focus areas...',
-        'Specialist off-spin and wrist release biomechanics coach.',
-      );
-      await enter('e.g. U-15, U-19, Senior Club Players', 'U-19 & State Spinners');
-      await enter('e.g. Video Reviews, 1-on-1 Net Sessions', '1-on-1 Video Analysis');
-      await enter('e.g. Mon - Sat • 6:00 AM - 8:00 PM', 'Mon - Sat • 6 AM - 8 PM');
 
       final submitBtn = find.text('SUBMIT APPLICATION TO ADMIN');
       await tester.ensureVisible(submitBtn);
@@ -367,29 +410,25 @@ void main() {
       await tester.tap(submitBtn);
       await tester.pumpAndSettle();
 
-      // Verify full coach application payload sent to Admin endpoint
-      expect(capturedSignup, isNotNull);
-      expect(capturedSignup?['name'], 'Saran Raj');
-      expect(capturedSignup?['display_name'], 'Coach Saran');
-      expect(capturedSignup?['phone'], '9123456780');
-      expect(capturedSignup?['email'], 'saran@hexgen.in');
-      expect(capturedSignup?['pin'], '4321');
-      expect(capturedSignup?['academy_name'], 'Spin Lab Chennai');
-      expect(capturedSignup?['coaching_locations'], 'Chennai Turf');
-      expect(capturedSignup?['specialization'], 'Spin & Drift Mechanics');
-      expect(capturedSignup?['experience_years'], 7);
-      expect(capturedSignup?['certifications'], ['BCCI Level-2']);
+      // Verify strict CoachApplicationCreate payload (exact 4 fields, no extras)
+      expect(capturedSignup, {
+        'full_name': 'Saran Raj',
+        'email': 'saran@hexgen.in',
+        'mobile_number': '9123456780',
+        'pin': '4321',
+      });
 
-      // Should now display Pending Admin Approval card
+      // Should now display Pending Admin Approval card with application_id
       expect(find.text('PENDING ADMIN APPROVAL'), findsOneWidget);
-      expect(find.text('Coach Saran'), findsOneWidget);
+      expect(find.text('Saran Raj'), findsOneWidget);
+      expect(find.text(_appUuid), findsOneWidget);
 
       // First status check -> still pending
       await tester.tap(find.text('CHECK APPROVAL STATUS'));
       await tester.pumpAndSettle();
       expect(find.text('PENDING ADMIN APPROVAL'), findsOneWidget);
 
-      // Second status check -> Admin approved! Auto navigates to dashboard
+      // Second status check -> Admin approved! Auto logs in and opens Dashboard
       await tester.tap(find.text('CHECK APPROVAL STATUS'));
       await tester.pumpAndSettle();
 
@@ -403,18 +442,28 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Coach Saran'), findsOneWidget);
-      expect(find.text('BCCI LEVEL-2'), findsOneWidget);
-      expect(find.textContaining('Spin Lab Chennai'), findsOneWidget);
+      expect(find.text('7 Yrs'), findsOneWidget);
       expect(find.text('9123456780 • saran@hexgen.in'), findsOneWidget);
     },
   );
 
   testWidgets(
-    'Coach can fill and persist Bio, Sessions, Fee Packages, and Awards per coach ID',
+    'Coach profile edits sync public fields via PUT /api/v1/coach/profile and persist extended sections locally',
     (WidgetTester tester) async {
-      SharedPreferences.setMockInitialValues({'is_logged_in': true});
+      SharedPreferences.setMockInitialValues({
+        'is_logged_in': true,
+        'coach_access_token': 'kavin-jwt-token',
+      });
+      Map<String, dynamic>? capturedPutBody;
+      String? capturedAuthHeader;
+
       final api = ReviewApi(
-        client: _buildCloudMockClient(),
+        client: _buildCloudMockClient(
+          onProfileUpdate: (body, auth) {
+            capturedPutBody = body;
+            capturedAuthHeader = auth;
+          },
+        ),
         baseUrl: 'https://webapi.hexgen.in',
         coachId: _kavinUuid,
         demoKey: 'local-test-key',
@@ -427,6 +476,7 @@ void main() {
             initialIndex: 3,
             coachId: _kavinUuid,
             coachName: 'Kavin',
+            accessToken: 'kavin-jwt-token',
             reviewApi: api,
           ),
         ),
@@ -439,7 +489,7 @@ void main() {
       expect(find.text('4.8★'), findsOneWidget);
       expect(find.text('1'), findsWidgets); // 1 Pending & 1 Published Review
 
-      // 1. Edit Profile & Bio
+      // 1. Edit Profile & Bio (syncs to PUT /api/v1/coach/profile)
       final editProfileBtn = find.text('EDIT PROFILE & BIO');
       await tester.ensureVisible(editProfileBtn);
       await tester.pumpAndSettle();
@@ -448,6 +498,24 @@ void main() {
 
       expect(find.text('EDIT COACH PROFILE & BIO'), findsOneWidget);
       await tester.enterText(
+        find.widgetWithText(TextField, 'e.g., Fast Bowling & Pace Analysis'),
+        'Fast Bowling & Biomechanics',
+      );
+      await tester.enterText(
+        find.widgetWithText(
+            TextField, 'e.g., Blending biomechanical precision with match awareness'),
+        'Precision movement before pace.',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'e.g., 5'),
+        '6',
+      );
+      await tester.enterText(
+        find.widgetWithText(
+            TextField, 'Describe your coaching experience and philosophy...'),
+        'Focused on bowling wrist alignment and front-foot brace.',
+      );
+      await tester.enterText(
         find.widgetWithText(TextField, 'e.g., HexGen Cricket Arena'),
         'HexGen Pace Lab',
       );
@@ -455,16 +523,22 @@ void main() {
         find.widgetWithText(TextField, 'e.g., BCCI Level-2, AI Pose Certified'),
         'ICC Level-2 Pace',
       );
-      await tester.enterText(
-        find.widgetWithText(
-            TextField, 'Describe your coaching experience and philosophy...'),
-        'Focused on bowling wrist alignment and front-foot brace.',
-      );
+
       final saveProfileBtn = find.text('SAVE PROFILE DETAILS');
       await tester.ensureVisible(saveProfileBtn);
       await tester.pumpAndSettle();
       await tester.tap(saveProfileBtn);
       await tester.pumpAndSettle();
+
+      // Verify exact strict CoachPublicProfileUpdate JSON sent to cloud
+      expect(capturedAuthHeader, 'Bearer kavin-jwt-token');
+      expect(capturedPutBody, {
+        'display_name': 'Coach Kavin',
+        'bio': 'Focused on bowling wrist alignment and front-foot brace.',
+        'specialization': 'Fast Bowling & Biomechanics',
+        'experience_years': 6,
+        'coaching_philosophy': 'Precision movement before pace.',
+      });
 
       expect(find.textContaining('HexGen Pace Lab'), findsOneWidget);
       expect(find.text('ICC LEVEL-2 PACE'), findsOneWidget);
@@ -570,6 +644,9 @@ void main() {
       );
       expect(persisted.academyName, 'HexGen Pace Lab');
       expect(persisted.certifications, ['ICC Level-2 Pace']);
+      expect(persisted.cloudSpecialization, 'Fast Bowling & Biomechanics');
+      expect(persisted.tagline, 'Precision movement before pace.');
+      expect(persisted.experienceYears, 6);
       expect(persisted.availability, 'Tue - Sun • 5:30 AM - 9:00 AM');
       expect(persisted.feePackages.length, 1);
       expect(persisted.feePackages.first.title, 'Pace Mechanics Audit');

@@ -22,6 +22,7 @@ class CoachDashboardScreen extends StatefulWidget {
   final String coachName;
   final String academyName;
   final String coachId;
+  final String? accessToken;
   final int initialIndex;
   final ReviewApi? reviewApi;
   final ApprovedCoachSummary? initialCloudCoach;
@@ -33,6 +34,7 @@ class CoachDashboardScreen extends StatefulWidget {
     this.coachName = 'Coach',
     this.academyName = '',
     this.coachId = '',
+    this.accessToken,
     this.initialIndex = 0,
     this.reviewApi,
     this.initialCloudCoach,
@@ -52,6 +54,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
   late final ReviewApi _reviewApi;
   late final bool _ownsReviewApi;
   late CoachProfileData _profile;
+  String? _accessToken;
   List<CoachReviewRequest> _reviewRequests = [];
   bool _loadingReviews = false;
   bool _loadingProfile = false;
@@ -79,6 +82,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     super.initState();
     _currentIndex = widget.initialIndex;
     _ownsReviewApi = widget.reviewApi == null;
+    _accessToken = widget.accessToken?.trim();
 
     final passedUuid = _uuidRegex.hasMatch(widget.coachId.trim())
         ? widget.coachId.trim()
@@ -106,35 +110,75 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
   }
 
   Future<void> _loadCoachProfile() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (_accessToken == null || _accessToken!.isEmpty) {
+      final storedToken = prefs.getString('coach_access_token')?.trim();
+      if (storedToken != null && storedToken.isNotEmpty) {
+        _accessToken = storedToken;
+      }
+    }
+
     final targetId = _profile.coachId.trim().isNotEmpty
         ? _profile.coachId.trim()
         : _reviewApi.coachId.trim();
-    if (targetId.isEmpty) return;
+    if (targetId.isEmpty && (_accessToken == null || _accessToken!.isEmpty)) {
+      return;
+    }
 
     if (mounted) {
       setState(() => _loadingProfile = true);
     }
 
-    ApprovedCoachSummary? matchedCloud = widget.initialCloudCoach;
-    if (matchedCloud == null) {
+    ApprovedCoachSummary? matchedCloud;
+    var preferCloud = false;
+
+    if (_accessToken != null && _accessToken!.isNotEmpty) {
       try {
-        final coaches = await _reviewApi.fetchApprovedCoaches(limit: 50);
-        for (final coach in coaches) {
-          if (coach.id == targetId || coach.coachCode == targetId) {
-            matchedCloud = coach;
-            break;
-          }
+        matchedCloud =
+            await _reviewApi.fetchMyCoachProfile(accessToken: _accessToken!);
+        preferCloud = true;
+      } on ReviewApiException catch (e) {
+        if (e.statusCode == 401) {
+          _accessToken = null;
+          await prefs.remove('coach_access_token');
         }
+      } catch (_) {}
+    }
+
+    matchedCloud ??= widget.initialCloudCoach;
+
+    if (matchedCloud == null && targetId.isNotEmpty) {
+      try {
+        matchedCloud = await _reviewApi.fetchAvailableCoach(targetId);
       } catch (_) {
-        // Offline or unreachable cloud coaches endpoint — continue with local profile.
+        try {
+          final coaches = await _reviewApi.fetchApprovedCoaches(limit: 50);
+          for (final coach in coaches) {
+            if (coach.id == targetId || coach.coachCode == targetId) {
+              matchedCloud = coach;
+              break;
+            }
+          }
+        } catch (_) {
+          // Offline or unreachable cloud coaches endpoint — continue with local profile.
+        }
       }
     }
 
+    final effectiveId = targetId.isNotEmpty
+        ? targetId
+        : (matchedCloud?.id ?? '');
+    if (effectiveId.isEmpty) {
+      if (mounted) setState(() => _loadingProfile = false);
+      return;
+    }
+
     final loaded = await CoachProfileStorage.loadForCoach(
-      coachId: targetId,
+      coachId: effectiveId,
       fallbackName: widget.coachName,
       fallbackAcademy: widget.academyName,
       cloudCoach: matchedCloud,
+      preferCloud: preferCloud,
     );
     if (!mounted) return;
     setState(() {
@@ -144,24 +188,81 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
 
     if (matchedCloud != null) {
       await CoachProfileStorage.saveForCoach(loaded);
-      final prefs = await SharedPreferences.getInstance();
       await prefs.setString('coach_name', loaded.effectiveName);
     }
   }
 
-  Future<void> _saveUpdatedProfile(CoachProfileData updated) async {
+  Future<void> _saveUpdatedProfile(
+    CoachProfileData updated, {
+    bool syncToCloud = false,
+  }) async {
     setState(() => _profile = updated);
     await CoachProfileStorage.saveForCoach(updated);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('coach_name', updated.effectiveName);
     await prefs.setString('coach_academy', updated.academyName);
+
+    String statusMessage = 'Coach profile saved.';
+    Color bannerColor = const Color(0xFF10B981);
+
+    if (syncToCloud) {
+      final token = _accessToken?.trim().isNotEmpty == true
+          ? _accessToken!.trim()
+          : prefs.getString('coach_access_token')?.trim();
+      if (token != null && token.isNotEmpty) {
+        try {
+          final cloudUpdated = await _reviewApi.updateMyCoachProfile(
+            accessToken: token,
+            displayName: updated.effectiveName,
+            bio: updated.aboutBio,
+            specialization: updated.cloudSpecialization,
+            experienceYears: updated.experienceYears,
+            coachingPhilosophy: updated.tagline,
+          );
+          if (cloudUpdated != null) {
+            final merged = updated.mergeCloudSummary(
+              cloudUpdated,
+              preferCloud: true,
+            );
+            await CoachProfileStorage.saveForCoach(merged);
+            if (mounted) {
+              setState(() => _profile = merged);
+            }
+          } else {
+            final marked = updated.copyWith(isCloudSynced: true);
+            await CoachProfileStorage.saveForCoach(marked);
+            if (mounted) {
+              setState(() => _profile = marked);
+            }
+          }
+          statusMessage = 'Profile saved & synced to cloud!';
+        } on ReviewApiException catch (e) {
+          bannerColor = const Color(0xFFD97706);
+          if (e.statusCode == 401) {
+            _accessToken = null;
+            await prefs.remove('coach_access_token');
+            statusMessage =
+                'Saved locally. Session expired — sign in with Mobile + PIN to sync to cloud.';
+          } else {
+            statusMessage = 'Saved locally (cloud sync failed: ${e.message}).';
+          }
+        } catch (_) {
+          bannerColor = const Color(0xFFD97706);
+          statusMessage = 'Saved locally (unable to reach cloud server).';
+        }
+      } else {
+        statusMessage =
+            'Saved on device. Sign in with Mobile + PIN to sync public bio to cloud.';
+      }
+    }
+
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Coach profile saved.'),
-        backgroundColor: Color(0xFF10B981),
+      SnackBar(
+        content: Text(statusMessage),
+        backgroundColor: bannerColor,
         behavior: SnackBarBehavior.floating,
-        duration: Duration(seconds: 2),
+        duration: const Duration(seconds: 2),
       ),
     );
   }
@@ -335,6 +436,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('is_logged_in', false);
       await prefs.remove('user_role');
+      await prefs.remove('coach_access_token');
       if (_profile.coachId.isNotEmpty) {
         await prefs.setString('coach_id', _profile.coachId);
       }
@@ -2806,7 +2908,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                           onPressed: () async {
                             final updated = await showEditAboutCoachSheet(context, _profile);
                             if (updated != null) {
-                              await _saveUpdatedProfile(updated);
+                              await _saveUpdatedProfile(updated, syncToCloud: true);
                             }
                           },
                         ),
@@ -2875,7 +2977,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                       onPressed: () async {
                         final updated = await showEditAboutCoachSheet(context, _profile);
                         if (updated != null) {
-                          await _saveUpdatedProfile(updated);
+                          await _saveUpdatedProfile(updated, syncToCloud: true);
                         }
                       },
                       style: TextButton.styleFrom(
@@ -3134,9 +3236,11 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
           const SizedBox(height: 10),
 
           Text(
-            _profile.isCloudSynced
-                ? 'Cloud identity synced from Admin Panel • Filled profile details are saved on this device.'
-                : 'Profile details are saved on this device for this coach ID.',
+            _accessToken != null && _accessToken!.isNotEmpty
+                ? 'Signed in with Coach JWT • Public bio syncs to cloud; sessions, fees & awards save on this device.'
+                : (_profile.isCloudSynced
+                    ? 'Cloud identity synced • Sign in with Mobile + PIN to sync public bio edits to cloud.'
+                    : 'Profile details are saved on this device for this coach ID.'),
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 10.5, color: AppTheme.slateBlue),
           ),

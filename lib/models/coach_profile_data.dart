@@ -199,52 +199,58 @@ class CoachProfileData {
     );
   }
 
-  CoachProfileData mergeCloudSummary(ApprovedCoachSummary summary) {
+  CoachProfileData mergeCloudSummary(
+    ApprovedCoachSummary summary, {
+    bool preferCloud = false,
+  }) {
     final cloudBio = (summary.bio ?? '').trim();
     final cloudSpec = (summary.specialization ?? '').trim();
     final cloudDisplay = (summary.displayName ?? '').trim();
     final cloudCode = (summary.coachCode ?? '').trim();
     final cloudImage = (summary.profileImageUrl ?? '').trim();
+    final cloudPhone = (summary.phone ?? '').trim();
+    final cloudEmail = (summary.email ?? '').trim();
+    final cloudPhilosophy = (summary.coachingPhilosophy ?? '').trim();
+    final cloudCerts = (summary.certification ?? '')
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    String pickStr(String local, String cloud) {
+      if (preferCloud) return cloud.isNotEmpty ? cloud : local;
+      return local.trim().isNotEmpty ? local : cloud;
+    }
 
     return copyWith(
-      coachId: summary.id,
+      coachId: summary.id.trim().isNotEmpty ? summary.id.trim() : coachId,
       name: summary.name.trim().isNotEmpty ? summary.name.trim() : name,
-      displayName: displayName.isNotEmpty ? displayName : cloudDisplay,
+      displayName: pickStr(displayName, cloudDisplay),
       coachCode: coachCode.isNotEmpty ? coachCode : cloudCode,
+      phone: phone.isNotEmpty ? phone : cloudPhone,
+      email: email.isNotEmpty ? email : cloudEmail,
+      tagline: pickStr(tagline, cloudPhilosophy),
       profileImageUrl: cloudImage.isNotEmpty ? cloudImage : profileImageUrl,
-      experienceYears: summary.experienceYears ?? experienceYears,
+      experienceYears: preferCloud
+          ? (summary.experienceYears ?? experienceYears)
+          : (experienceYears ?? summary.experienceYears),
       averageRating: summary.averageRating ?? averageRating,
-      cloudSpecialization: cloudSpec.isNotEmpty ? cloudSpec : cloudSpecialization,
-      aboutBio: aboutBio.isNotEmpty ? aboutBio : cloudBio,
+      cloudSpecialization: pickStr(cloudSpecialization, cloudSpec),
+      certifications:
+          certifications.isNotEmpty ? certifications : cloudCerts,
+      aboutBio: pickStr(aboutBio, cloudBio),
       isCloudSynced: true,
     );
   }
 
   CoachProfileData mergeSignupPayload(CoachSignupPayload payload) {
     return copyWith(
-      name: name.trim().isNotEmpty ? name : payload.name,
+      name: name.trim().isNotEmpty ? name : payload.fullName.trim(),
       displayName: displayName.trim().isNotEmpty
           ? displayName
-          : (payload.displayName.trim().isNotEmpty ? payload.displayName : payload.name),
-      phone: phone.trim().isNotEmpty ? phone : payload.phone,
-      email: email.trim().isNotEmpty ? email : payload.email,
-      academyName: academyName.trim().isNotEmpty ? academyName : payload.academyName,
-      coachingLocations: coachingLocations.trim().isNotEmpty
-          ? coachingLocations
-          : payload.coachingLocations,
-      cloudSpecialization: cloudSpecialization.trim().isNotEmpty
-          ? cloudSpecialization
-          : payload.specialization,
-      experienceYears: experienceYears ?? payload.experienceYears,
-      aboutBio: aboutBio.trim().isNotEmpty ? aboutBio : payload.bio,
-      certifications: certifications.isNotEmpty ? certifications : payload.certifications,
-      specializations: specializations.isNotEmpty ? specializations : payload.specializations,
-      availability: availability.trim().isNotEmpty ? availability : payload.availability,
-      targetAthletes:
-          targetAthletes.trim().isNotEmpty ? targetAthletes : payload.targetAthletes,
-      sessionFormats:
-          sessionFormats.trim().isNotEmpty ? sessionFormats : payload.sessionFormats,
-      awards: awards.isNotEmpty ? awards : payload.awards,
+          : payload.fullName.trim(),
+      phone: phone.trim().isNotEmpty ? phone : payload.mobileNumber.trim(),
+      email: email.trim().isNotEmpty ? email : payload.email.trim(),
     );
   }
 
@@ -254,13 +260,16 @@ class CoachProfileData {
     final exp = extra['experience_years'];
 
     return copyWith(
-      phone: phone.isNotEmpty ? phone : str('phone'),
+      phone: phone.isNotEmpty
+          ? phone
+          : (str('phone').isNotEmpty ? str('phone') : str('mobile_number')),
       email: email.isNotEmpty ? email : str('email'),
       academyName: academyName.isNotEmpty ? academyName : str('academy_name'),
       coachingLocations:
           coachingLocations.isNotEmpty ? coachingLocations : str('coaching_locations'),
       cloudSpecialization:
           cloudSpecialization.isNotEmpty ? cloudSpecialization : str('specialization'),
+      tagline: tagline.isNotEmpty ? tagline : str('coaching_philosophy'),
       experienceYears: experienceYears ?? (exp is num ? exp.toInt() : null),
       aboutBio: aboutBio.isNotEmpty ? aboutBio : str('bio'),
       certifications: certifications.isNotEmpty ? certifications : list('certifications'),
@@ -303,41 +312,58 @@ class CoachProfileData {
 
 class PendingCoachApplication {
   const PendingCoachApplication({
-    required this.payload,
+    required this.fullName,
+    required this.email,
+    required this.mobileNumber,
+    required this.applicationId,
     required this.status,
-    this.requestId,
     this.message = '',
     this.submittedAtIso = '',
+    this.updatedAtIso = '',
   });
 
   factory PendingCoachApplication.fromJson(Map<String, dynamic> json) {
     final rawPayload = json['payload'];
+    final source = rawPayload is Map<String, dynamic> ? rawPayload : json;
     return PendingCoachApplication(
-      payload: rawPayload is Map<String, dynamic>
-          ? CoachSignupPayload.fromJson(rawPayload)
-          : CoachSignupPayload.fromJson(json),
+      fullName: (json['fullName'] ??
+              source['full_name'] ??
+              source['name'] ??
+              '')
+          .toString(),
+      email: (json['email'] ?? source['email'] ?? '').toString(),
+      mobileNumber: (json['mobileNumber'] ??
+              source['mobile_number'] ??
+              source['phone'] ??
+              '')
+          .toString(),
+      applicationId:
+          (json['applicationId'] ?? json['requestId'] ?? '').toString(),
       status: (json['status'] ?? 'pending').toString(),
-      requestId: json['requestId']?.toString(),
       message: (json['message'] ?? '').toString(),
       submittedAtIso: (json['submittedAtIso'] ?? '').toString(),
+      updatedAtIso: (json['updatedAtIso'] ?? '').toString(),
     );
   }
 
-  final CoachSignupPayload payload;
+  final String fullName;
+  final String email;
+  final String mobileNumber;
+  final String applicationId;
   final String status;
-  final String? requestId;
   final String message;
   final String submittedAtIso;
-
-  String get primaryIdentifier =>
-      payload.phone.trim().isNotEmpty ? payload.phone.trim() : payload.email.trim();
+  final String updatedAtIso;
 
   Map<String, dynamic> toJson() => {
-        'payload': payload.toJson(),
+        'fullName': fullName,
+        'email': email,
+        'mobileNumber': mobileNumber,
+        'applicationId': applicationId,
         'status': status,
-        'requestId': requestId,
         'message': message,
         'submittedAtIso': submittedAtIso,
+        'updatedAtIso': updatedAtIso,
       };
 }
 
@@ -350,6 +376,7 @@ class CoachProfileStorage {
     required String fallbackName,
     required String fallbackAcademy,
     ApprovedCoachSummary? cloudCoach,
+    bool preferCloud = false,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_keyFor(coachId));
@@ -383,7 +410,7 @@ class CoachProfileStorage {
     }
 
     if (cloudCoach != null) {
-      base = base.mergeCloudSummary(cloudCoach);
+      base = base.mergeCloudSummary(cloudCoach, preferCloud: preferCloud);
     }
     return base;
   }
