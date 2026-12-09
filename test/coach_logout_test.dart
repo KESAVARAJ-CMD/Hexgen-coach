@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,7 +26,28 @@ class _MockHttpClient implements HttpClient {
   bool autoUncompress = true;
 
   @override
-  Future<HttpClientRequest> getUrl(Uri url) async => _MockHttpClientRequest();
+  Future<HttpClientRequest> getUrl(Uri url) async => openUrl('GET', url);
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    if (method.toUpperCase() == 'POST' &&
+        url.path == '/api/v1/coach/auth/login') {
+      final bytes = utf8.encode(
+        jsonEncode({
+          'status': 'approved',
+          'coach_id': 'fbc0fe8f-61b2-5978-ac6d-9aebbb695635',
+          'coach': {
+            'id': 'fbc0fe8f-61b2-5978-ac6d-9aebbb695635',
+            'name': 'Kavin',
+            'display_name': 'Coach Kavin',
+            'academy_name': 'HexGen Sports Academy',
+          },
+        }),
+      );
+      return _MockHttpClientRequest(bytes);
+    }
+    return _MockHttpClientRequest(_transparentPng);
+  }
 
   @override
   void close({bool force = false}) {}
@@ -35,11 +57,38 @@ class _MockHttpClient implements HttpClient {
 }
 
 class _MockHttpClientRequest implements HttpClientRequest {
+  _MockHttpClientRequest(this._responseBytes);
+
+  final List<int> _responseBytes;
   @override
   final HttpHeaders headers = _MockHttpHeaders();
 
   @override
-  Future<HttpClientResponse> close() async => _MockHttpClientResponse();
+  int contentLength = -1;
+
+  @override
+  bool followRedirects = true;
+
+  @override
+  int maxRedirects = 5;
+
+  @override
+  bool persistentConnection = true;
+
+  @override
+  Encoding encoding = utf8;
+
+  @override
+  void add(List<int> data) {}
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) async {
+    await stream.drain<void>();
+  }
+
+  @override
+  Future<HttpClientResponse> close() async =>
+      _MockHttpClientResponse(_responseBytes);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -47,15 +96,47 @@ class _MockHttpClientRequest implements HttpClientRequest {
 
 class _MockHttpHeaders implements HttpHeaders {
   @override
+  void forEach(void Function(String name, List<String> values) action) {}
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
-class _MockHttpClientResponse extends Stream<List<int>> implements HttpClientResponse {
+class _MockHttpClientResponse extends Stream<List<int>>
+    implements HttpClientResponse {
+  _MockHttpClientResponse(this._bytes);
+
+  final List<int> _bytes;
+
+  @override
+  final HttpHeaders headers = _MockHttpHeaders();
+
   @override
   int get statusCode => 200;
 
   @override
-  int get contentLength => _transparentPng.length;
+  String get reasonPhrase => 'OK';
+
+  @override
+  bool get isRedirect => false;
+
+  @override
+  bool get persistentConnection => true;
+
+  @override
+  List<RedirectInfo> get redirects => const [];
+
+  @override
+  List<Cookie> get cookies => const [];
+
+  @override
+  X509Certificate? get certificate => null;
+
+  @override
+  HttpConnectionInfo? get connectionInfo => null;
+
+  @override
+  int get contentLength => _bytes.length;
 
   @override
   HttpClientResponseCompressionState get compressionState =>
@@ -68,7 +149,7 @@ class _MockHttpClientResponse extends Stream<List<int>> implements HttpClientRes
     void Function()? onDone,
     bool? cancelOnError,
   }) {
-    return Stream<List<int>>.fromIterable(<List<int>>[_transparentPng]).listen(
+    return Stream<List<int>>.fromIterable(<List<int>>[_bytes]).listen(
       onData,
       onError: onError,
       onDone: onDone,
@@ -85,18 +166,18 @@ void main() {
     HttpOverrides.global = _MockHttpOverrides();
   });
 
-  testWidgets('Coach logout navigates to CoachLoginScreen and sign in returns to dashboard', (
-    WidgetTester tester,
-  ) async {
+  testWidgets(
+      'Coach logout navigates to CoachLoginScreen and sign in returns to dashboard',
+      (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({'is_logged_in': true});
 
     await tester.pumpWidget(
       const MaterialApp(
         home: CoachDashboardScreen(
           initialIndex: 3,
-          coachName: 'Coach Ken',
+          coachName: 'Coach Kavin',
           academyName: 'HexGen Sports Academy',
-          coachId: 'CH-4092',
+          coachId: 'fbc0fe8f-61b2-5978-ac6d-9aebbb695635',
         ),
       ),
     );
@@ -120,6 +201,16 @@ void main() {
     expect(find.byType(CoachLoginScreen), findsOneWidget);
     final prefsAfterLogout = await SharedPreferences.getInstance();
     expect(prefsAfterLogout.getBool('is_logged_in'), isFalse);
+
+    await tester.enterText(
+      find.widgetWithText(
+          TextFormField, 'e.g. 9876543210 or coach@hexgen.in'),
+      'coach@hexgen.in',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Enter 4-digit PIN'),
+      '1234',
+    );
 
     final signInFinder = find.text('SIGN IN TO COACH PORTAL');
     await tester.ensureVisible(signInFinder);

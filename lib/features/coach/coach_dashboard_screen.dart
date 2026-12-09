@@ -2731,6 +2731,27 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                           ),
                         ),
                       ),
+                      if (_profile.phone.trim().isNotEmpty ||
+                          _profile.email.trim().isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Text(
+                            [
+                              if (_profile.phone.trim().isNotEmpty)
+                                _profile.phone.trim(),
+                              if (_profile.email.trim().isNotEmpty)
+                                _profile.email.trim(),
+                            ].join(' • '),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: AppTheme.slateBlue,
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 8),
 
                       Padding(

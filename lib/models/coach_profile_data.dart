@@ -46,6 +46,8 @@ class CoachProfileData {
     required this.name,
     this.displayName = '',
     this.coachCode = '',
+    this.phone = '',
+    this.email = '',
     this.academyName = '',
     this.tagline = '',
     this.profileImageUrl,
@@ -72,6 +74,8 @@ class CoachProfileData {
       name: (json['name'] ?? '').toString(),
       displayName: (json['displayName'] ?? '').toString(),
       coachCode: (json['coachCode'] ?? '').toString(),
+      phone: (json['phone'] ?? '').toString(),
+      email: (json['email'] ?? '').toString(),
       academyName: (json['academyName'] ?? '').toString(),
       tagline: (json['tagline'] ?? '').toString(),
       profileImageUrl: json['profileImageUrl'] as String?,
@@ -105,6 +109,8 @@ class CoachProfileData {
   final String name;
   final String displayName;
   final String coachCode;
+  final String phone;
+  final String email;
   final String academyName;
   final String tagline;
   final String? profileImageUrl;
@@ -147,6 +153,8 @@ class CoachProfileData {
     String? name,
     String? displayName,
     String? coachCode,
+    String? phone,
+    String? email,
     String? academyName,
     String? tagline,
     String? profileImageUrl,
@@ -170,6 +178,8 @@ class CoachProfileData {
       name: name ?? this.name,
       displayName: displayName ?? this.displayName,
       coachCode: coachCode ?? this.coachCode,
+      phone: phone ?? this.phone,
+      email: email ?? this.email,
       academyName: academyName ?? this.academyName,
       tagline: tagline ?? this.tagline,
       profileImageUrl: clearProfileImageUrl ? null : (profileImageUrl ?? this.profileImageUrl),
@@ -210,11 +220,68 @@ class CoachProfileData {
     );
   }
 
+  CoachProfileData mergeSignupPayload(CoachSignupPayload payload) {
+    return copyWith(
+      name: name.trim().isNotEmpty ? name : payload.name,
+      displayName: displayName.trim().isNotEmpty
+          ? displayName
+          : (payload.displayName.trim().isNotEmpty ? payload.displayName : payload.name),
+      phone: phone.trim().isNotEmpty ? phone : payload.phone,
+      email: email.trim().isNotEmpty ? email : payload.email,
+      academyName: academyName.trim().isNotEmpty ? academyName : payload.academyName,
+      coachingLocations: coachingLocations.trim().isNotEmpty
+          ? coachingLocations
+          : payload.coachingLocations,
+      cloudSpecialization: cloudSpecialization.trim().isNotEmpty
+          ? cloudSpecialization
+          : payload.specialization,
+      experienceYears: experienceYears ?? payload.experienceYears,
+      aboutBio: aboutBio.trim().isNotEmpty ? aboutBio : payload.bio,
+      certifications: certifications.isNotEmpty ? certifications : payload.certifications,
+      specializations: specializations.isNotEmpty ? specializations : payload.specializations,
+      availability: availability.trim().isNotEmpty ? availability : payload.availability,
+      targetAthletes:
+          targetAthletes.trim().isNotEmpty ? targetAthletes : payload.targetAthletes,
+      sessionFormats:
+          sessionFormats.trim().isNotEmpty ? sessionFormats : payload.sessionFormats,
+      awards: awards.isNotEmpty ? awards : payload.awards,
+    );
+  }
+
+  CoachProfileData mergeAuthExtras(Map<String, dynamic> extra) {
+    String str(String key) => (extra[key] ?? '').toString().trim();
+    List<String> list(String key) => _stringList(extra[key]);
+    final exp = extra['experience_years'];
+
+    return copyWith(
+      phone: phone.isNotEmpty ? phone : str('phone'),
+      email: email.isNotEmpty ? email : str('email'),
+      academyName: academyName.isNotEmpty ? academyName : str('academy_name'),
+      coachingLocations:
+          coachingLocations.isNotEmpty ? coachingLocations : str('coaching_locations'),
+      cloudSpecialization:
+          cloudSpecialization.isNotEmpty ? cloudSpecialization : str('specialization'),
+      experienceYears: experienceYears ?? (exp is num ? exp.toInt() : null),
+      aboutBio: aboutBio.isNotEmpty ? aboutBio : str('bio'),
+      certifications: certifications.isNotEmpty ? certifications : list('certifications'),
+      specializations:
+          specializations.isNotEmpty ? specializations : list('specializations'),
+      availability: availability.isNotEmpty ? availability : str('availability'),
+      targetAthletes:
+          targetAthletes.isNotEmpty ? targetAthletes : str('target_athletes'),
+      sessionFormats:
+          sessionFormats.isNotEmpty ? sessionFormats : str('session_formats'),
+      awards: awards.isNotEmpty ? awards : list('awards'),
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         'coachId': coachId,
         'name': name,
         'displayName': displayName,
         'coachCode': coachCode,
+        'phone': phone,
+        'email': email,
         'academyName': academyName,
         'tagline': tagline,
         'profileImageUrl': profileImageUrl,
@@ -234,8 +301,49 @@ class CoachProfileData {
       };
 }
 
+class PendingCoachApplication {
+  const PendingCoachApplication({
+    required this.payload,
+    required this.status,
+    this.requestId,
+    this.message = '',
+    this.submittedAtIso = '',
+  });
+
+  factory PendingCoachApplication.fromJson(Map<String, dynamic> json) {
+    final rawPayload = json['payload'];
+    return PendingCoachApplication(
+      payload: rawPayload is Map<String, dynamic>
+          ? CoachSignupPayload.fromJson(rawPayload)
+          : CoachSignupPayload.fromJson(json),
+      status: (json['status'] ?? 'pending').toString(),
+      requestId: json['requestId']?.toString(),
+      message: (json['message'] ?? '').toString(),
+      submittedAtIso: (json['submittedAtIso'] ?? '').toString(),
+    );
+  }
+
+  final CoachSignupPayload payload;
+  final String status;
+  final String? requestId;
+  final String message;
+  final String submittedAtIso;
+
+  String get primaryIdentifier =>
+      payload.phone.trim().isNotEmpty ? payload.phone.trim() : payload.email.trim();
+
+  Map<String, dynamic> toJson() => {
+        'payload': payload.toJson(),
+        'status': status,
+        'requestId': requestId,
+        'message': message,
+        'submittedAtIso': submittedAtIso,
+      };
+}
+
 class CoachProfileStorage {
   static String _keyFor(String coachId) => 'coach_profile_${coachId.trim()}';
+  static const _pendingAppKey = 'pending_coach_application';
 
   static Future<CoachProfileData> loadForCoach({
     required String coachId,
@@ -283,5 +391,28 @@ class CoachProfileStorage {
   static Future<void> saveForCoach(CoachProfileData profile) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyFor(profile.coachId), jsonEncode(profile.toJson()));
+  }
+
+  static Future<void> savePendingApplication(PendingCoachApplication app) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_pendingAppKey, jsonEncode(app.toJson()));
+  }
+
+  static Future<PendingCoachApplication?> loadPendingApplication() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_pendingAppKey);
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return PendingCoachApplication.fromJson(decoded);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<void> clearPendingApplication() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_pendingAppKey);
   }
 }

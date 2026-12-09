@@ -129,6 +129,163 @@ class ReviewApi {
     }
   }
 
+  static const Map<String, String> _jsonHeaders = {
+    'Accept': 'application/json',
+    'Content-Type': 'application/json',
+  };
+
+  dynamic _decodeJsonBody(http.Response response) {
+    if (response.body.trim().isEmpty) return null;
+    try {
+      return jsonDecode(response.body);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Submit a full Coach Sign-Up application to Admin Panel
+  /// (`POST /api/v1/coach/auth/signup`).
+  Future<CoachAuthResult> coachSignup(CoachSignupPayload payload) async {
+    try {
+      final uri = Uri.parse(host).resolve('/api/v1/coach/auth/signup');
+      final response = await _httpClient
+          .post(uri, headers: _jsonHeaders, body: jsonEncode(payload.toJson()))
+          .timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 404 ||
+          response.statusCode == 405 ||
+          response.statusCode == 501) {
+        throw const ReviewApiException(
+          'Coach Sign Up API (/api/v1/coach/auth/signup) is not enabled on the server yet.',
+          statusCode: 404,
+        );
+      }
+
+      final body = _decode(response);
+      if (body is! Map<String, dynamic>) {
+        return CoachAuthResult(
+          status: 'pending',
+          message: 'Application submitted to Admin Panel for approval.',
+          identifier: payload.phone.isNotEmpty ? payload.phone : payload.email,
+        );
+      }
+      return CoachAuthResult.fromJson(
+        body,
+        fallbackIdentifier:
+            payload.phone.isNotEmpty ? payload.phone : payload.email,
+      );
+    } on ReviewApiException {
+      rethrow;
+    } catch (_) {
+      throw const ReviewApiException(
+        'Unable to submit coach application. Check the server connection and try again.',
+      );
+    }
+  }
+
+  /// Coach Sign-In using mobile number or email + 4-digit PIN
+  /// (`POST /api/v1/coach/auth/login`).
+  Future<CoachAuthResult> coachLogin({
+    required String identifier,
+    required String pin,
+  }) async {
+    final trimmed = identifier.trim();
+    final looksLikeEmail = trimmed.contains('@');
+    try {
+      final uri = Uri.parse(host).resolve('/api/v1/coach/auth/login');
+      final response = await _httpClient
+          .post(
+            uri,
+            headers: _jsonHeaders,
+            body: jsonEncode({
+              'identifier': trimmed,
+              if (looksLikeEmail) 'email': trimmed else 'phone': trimmed,
+              'pin': pin.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+
+      if (response.statusCode == 404 ||
+          response.statusCode == 405 ||
+          response.statusCode == 501) {
+        throw const ReviewApiException(
+          'Coach Sign In API (/api/v1/coach/auth/login) is not enabled on the server yet. Use Approved Coach UUID access below for now.',
+          statusCode: 404,
+        );
+      }
+
+      final parsed = _decodeJsonBody(response);
+      if (response.statusCode == 403 && parsed is Map<String, dynamic>) {
+        final rawStatus =
+            (parsed['status'] ?? parsed['approval_status'] ?? '').toString().toLowerCase();
+        if (rawStatus == 'pending' ||
+            rawStatus == 'pending_approval' ||
+            rawStatus == 'rejected') {
+          return CoachAuthResult.fromJson(parsed, fallbackIdentifier: trimmed);
+        }
+      }
+
+      final body = _decode(response);
+      if (body is! Map<String, dynamic>) {
+        throw const ReviewApiException(
+          'The server returned an invalid coach login response.',
+        );
+      }
+      return CoachAuthResult.fromJson(body, fallbackIdentifier: trimmed);
+    } on ReviewApiException {
+      rethrow;
+    } catch (_) {
+      throw const ReviewApiException(
+        'Unable to sign in. Check the server connection and try again.',
+      );
+    }
+  }
+
+  /// Poll Admin approval status for a submitted coach application
+  /// (`GET /api/v1/coach/auth/status?identifier=<phone_or_email>`).
+  Future<CoachAuthResult> checkCoachApprovalStatus({
+    required String identifier,
+    String? requestId,
+  }) async {
+    final trimmed = identifier.trim();
+    try {
+      final query = <String, String>{
+        if (trimmed.isNotEmpty) 'identifier': trimmed,
+        if (requestId != null && requestId.trim().isNotEmpty)
+          'request_id': requestId.trim(),
+      };
+      final uri = Uri.parse(host)
+          .resolve('/api/v1/coach/auth/status')
+          .replace(queryParameters: query);
+      final response = await _httpClient
+          .get(uri, headers: const {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 12));
+
+      if (response.statusCode == 404 ||
+          response.statusCode == 405 ||
+          response.statusCode == 501) {
+        throw const ReviewApiException(
+          'Coach approval status API (/api/v1/coach/auth/status) is not enabled on the server yet.',
+          statusCode: 404,
+        );
+      }
+
+      final body = _decode(response);
+      if (body is! Map<String, dynamic>) {
+        throw const ReviewApiException(
+          'The server returned an invalid approval status response.',
+        );
+      }
+      return CoachAuthResult.fromJson(body, fallbackIdentifier: trimmed);
+    } on ReviewApiException {
+      rethrow;
+    } catch (_) {
+      throw const ReviewApiException(
+        'Unable to check approval status. Check the server connection and try again.',
+      );
+    }
+  }
+
   /// Fetch incoming review requests for the configured coach UUID
   /// (`GET /api/v1/coach/review-requests?coach_id=<uuid>`).
   Future<List<CoachReviewRequest>> fetchRequests() async {
@@ -374,4 +531,166 @@ class CoachReviewRequest {
         if (over != null && over!.isNotEmpty) 'Over $over',
         if (ball != null && ball!.isNotEmpty) 'Ball $ball',
       ].join(' • ');
+}
+
+class CoachSignupPayload {
+  const CoachSignupPayload({
+    required this.name,
+    required this.phone,
+    required this.email,
+    required this.pin,
+    required this.academyName,
+    required this.coachingLocations,
+    required this.specialization,
+    required this.experienceYears,
+    required this.bio,
+    this.displayName = '',
+    this.certifications = const [],
+    this.specializations = const [],
+    this.availability = '',
+    this.targetAthletes = '',
+    this.sessionFormats = '',
+    this.awards = const [],
+  });
+
+  factory CoachSignupPayload.fromJson(Map<String, dynamic> json) {
+    List<String> listOfStrings(dynamic raw) => raw is List
+        ? raw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+        : const [];
+    final exp = json['experience_years'];
+    return CoachSignupPayload(
+      name: (json['name'] ?? '').toString(),
+      displayName: (json['display_name'] ?? '').toString(),
+      phone: (json['phone'] ?? '').toString(),
+      email: (json['email'] ?? '').toString(),
+      pin: (json['pin'] ?? '').toString(),
+      academyName: (json['academy_name'] ?? '').toString(),
+      coachingLocations: (json['coaching_locations'] ?? '').toString(),
+      specialization: (json['specialization'] ?? '').toString(),
+      experienceYears: exp is num ? exp.toInt() : int.tryParse('$exp') ?? 0,
+      bio: (json['bio'] ?? '').toString(),
+      certifications: listOfStrings(json['certifications']),
+      specializations: listOfStrings(json['specializations']),
+      availability: (json['availability'] ?? '').toString(),
+      targetAthletes: (json['target_athletes'] ?? '').toString(),
+      sessionFormats: (json['session_formats'] ?? '').toString(),
+      awards: listOfStrings(json['awards']),
+    );
+  }
+
+  final String name;
+  final String displayName;
+  final String phone;
+  final String email;
+  final String pin;
+  final String academyName;
+  final String coachingLocations;
+  final String specialization;
+  final int experienceYears;
+  final String bio;
+  final List<String> certifications;
+  final List<String> specializations;
+  final String availability;
+  final String targetAthletes;
+  final String sessionFormats;
+  final List<String> awards;
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        if (displayName.trim().isNotEmpty) 'display_name': displayName.trim(),
+        'phone': phone,
+        'email': email,
+        'pin': pin,
+        'academy_name': academyName,
+        'coaching_locations': coachingLocations,
+        'specialization': specialization,
+        'experience_years': experienceYears,
+        'bio': bio,
+        'certifications': certifications,
+        'specializations': specializations,
+        'availability': availability,
+        'target_athletes': targetAthletes,
+        'session_formats': sessionFormats,
+        'awards': awards,
+      };
+}
+
+class CoachAuthResult {
+  const CoachAuthResult({
+    required this.status,
+    this.message = '',
+    this.requestId,
+    this.coachId,
+    this.accessToken,
+    this.identifier = '',
+    this.coach,
+    this.extraFields = const {},
+  });
+
+  factory CoachAuthResult.fromJson(
+    Map<String, dynamic> json, {
+    String fallbackIdentifier = '',
+  }) {
+    final rawStatus = (json['status'] ??
+            json['approval_status'] ??
+            (json['coach_id'] != null || json['coach'] != null
+                ? 'approved'
+                : 'pending'))
+        .toString()
+        .trim()
+        .toLowerCase();
+
+    final normalizedStatus = switch (rawStatus) {
+      'approved' || 'active' => 'approved',
+      'rejected' || 'declined' => 'rejected',
+      _ => 'pending',
+    };
+
+    final rawCoach = json['coach'];
+    ApprovedCoachSummary? coachSummary;
+    if (rawCoach is Map<String, dynamic>) {
+      coachSummary = ApprovedCoachSummary.fromJson(rawCoach);
+    } else if (json['id'] != null &&
+        json['name'] != null &&
+        normalizedStatus == 'approved') {
+      coachSummary = ApprovedCoachSummary.fromJson(json);
+    }
+
+    final resolvedCoachId = (json['coach_id'] ??
+            coachSummary?.id ??
+            (normalizedStatus == 'approved' ? json['id'] : null))
+        ?.toString()
+        .trim();
+
+    return CoachAuthResult(
+      status: normalizedStatus,
+      message: (json['message'] ?? json['detail'] ?? '').toString(),
+      requestId: (json['request_id'] ?? json['application_id'] ?? json['id'])
+          ?.toString(),
+      coachId: (resolvedCoachId != null && resolvedCoachId.isNotEmpty)
+          ? resolvedCoachId
+          : null,
+      accessToken: (json['access_token'] ?? json['token'])?.toString(),
+      identifier: (json['identifier'] ??
+              json['phone'] ??
+              json['email'] ??
+              fallbackIdentifier)
+          .toString(),
+      coach: coachSummary,
+      extraFields: rawCoach is Map<String, dynamic> ? rawCoach : json,
+    );
+  }
+
+  final String status;
+  final String message;
+  final String? requestId;
+  final String? coachId;
+  final String? accessToken;
+  final String identifier;
+  final ApprovedCoachSummary? coach;
+  final Map<String, dynamic> extraFields;
+
+  bool get isApproved => status == 'approved' && coachId != null && coachId!.isNotEmpty;
+  bool get isPending => status == 'pending';
+  bool get isRejected => status == 'rejected';
 }
