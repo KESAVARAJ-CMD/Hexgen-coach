@@ -1,0 +1,131 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hexgen_booking/features/coach/coach_dashboard_screen.dart';
+import 'package:hexgen_booking/features/coach/coach_login_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+final List<int> _transparentPng = <int>[
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+  0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+  0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+class _MockHttpOverrides extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => _MockHttpClient();
+}
+
+class _MockHttpClient implements HttpClient {
+  @override
+  bool autoUncompress = true;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async => _MockHttpClientRequest();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _MockHttpClientRequest implements HttpClientRequest {
+  @override
+  final HttpHeaders headers = _MockHttpHeaders();
+
+  @override
+  Future<HttpClientResponse> close() async => _MockHttpClientResponse();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _MockHttpHeaders implements HttpHeaders {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _MockHttpClientResponse extends Stream<List<int>> implements HttpClientResponse {
+  @override
+  int get statusCode => 200;
+
+  @override
+  int get contentLength => _transparentPng.length;
+
+  @override
+  HttpClientResponseCompressionState get compressionState =>
+      HttpClientResponseCompressionState.notCompressed;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    return Stream<List<int>>.fromIterable(<List<int>>[_transparentPng]).listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  setUpAll(() {
+    HttpOverrides.global = _MockHttpOverrides();
+  });
+
+  testWidgets('Coach logout navigates to CoachLoginScreen and sign in returns to dashboard', (
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'is_logged_in': true});
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: CoachDashboardScreen(
+          initialIndex: 3,
+          coachName: 'Coach Ken',
+          academyName: 'HexGen Sports Academy',
+          coachId: 'CH-4092',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final logoutFinder = find.text('LOG OUT OF COACH PORTAL');
+    await tester.scrollUntilVisible(
+      logoutFinder,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(logoutFinder);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Log Out of Portal'), findsOneWidget);
+
+    await tester.tap(find.text('LOG OUT'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(CoachLoginScreen), findsOneWidget);
+    final prefsAfterLogout = await SharedPreferences.getInstance();
+    expect(prefsAfterLogout.getBool('is_logged_in'), isFalse);
+
+    final signInFinder = find.text('SIGN IN TO COACH PORTAL');
+    await tester.ensureVisible(signInFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(signInFinder);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(CoachDashboardScreen), findsOneWidget);
+    final prefsAfterLogin = await SharedPreferences.getInstance();
+    expect(prefsAfterLogin.getBool('is_logged_in'), isTrue);
+  });
+}

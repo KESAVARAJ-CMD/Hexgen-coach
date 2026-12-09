@@ -1,0 +1,3033 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../core/network/api_service.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/cyber_glass_backdrop.dart';
+import '../../core/widgets/hexgen_badge.dart';
+import '../../core/widgets/hexgen_button.dart';
+import '../../core/widgets/hexgen_card.dart';
+import '../../services/demo_state.dart';
+import 'add_player_sheet.dart';
+import 'coach_athlete_sessions_screen.dart';
+import 'coach_feedback_screen.dart';
+import 'coach_feedback_studio_screen.dart';
+import 'coach_login_screen.dart';
+import 'create_squad_sheet.dart';
+import 'dispatch_drill_sheet.dart';
+
+class CoachDashboardScreen extends StatefulWidget {
+  final String coachName;
+  final String academyName;
+  final String coachId;
+  final int initialIndex;
+
+  const CoachDashboardScreen({
+    super.key,
+    this.coachName = 'Coach Madhu',
+    this.academyName = 'HexGen Sports Academy',
+    this.coachId = 'CH-4092',
+    this.initialIndex = 0,
+  });
+
+  @override
+  State<CoachDashboardScreen> createState() => _CoachDashboardScreenState();
+}
+
+class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
+  final DemoState _demoState = DemoState();
+  late int _currentIndex;
+
+  // Requests page sub-toggle: 0 = Pending Queue, 1 = Submitted Reviews
+  int _requestsSubTab = 0;
+
+  // Squad page sub-toggle: 0 = Training Squads by Level, 1 = Athletes Roster
+  int _squadSubTab = 0;
+  String _selectedSquadLevelFilter = 'ALL';
+
+  // Drills category filter
+  String _selectedDrillsCategoryFilter = 'ALL';
+
+  // Search & Academy filtering
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _selectedAcademyFilter = 'ALL';
+
+  @override
+  void initState() {
+    super.initState();
+    _currentIndex = widget.initialIndex;
+    _demoState.addListener(_onStateChanged);
+  }
+
+  void _onStateChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _demoState.removeListener(_onStateChanged);
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _openAddPlayerSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => const AddPlayerSheet(),
+    );
+  }
+
+  void _openCreateSquadSheet({SquadGroupModel? existingSquad}) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => CreateSquadSheet(existingSquad: existingSquad),
+    );
+  }
+
+  void _openDispatchDrillSheet({
+    DrillModel? drill,
+    String? targetSquadId,
+    String? targetAthleteId,
+    int initialDispatchType = 0,
+  }) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => DispatchDrillSheet(
+        drill: drill,
+        targetSquadId: targetSquadId,
+        targetAthleteId: targetAthleteId,
+        initialDispatchType: initialDispatchType,
+      ),
+    );
+  }
+
+  void _openRequestFeedbackStudio(PlayerReviewRequest req) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => CoachFeedbackStudioScreen(
+          requestId: req.id,
+          athleteId: req.athleteId,
+          athleteName: req.athleteName,
+          sessionTitle: req.sessionTitle,
+          ballTitle: req.ballTitle,
+          metrics: {
+            'speed': req.speed,
+            'line': req.line,
+            'length': req.length,
+            'swing': req.swing,
+          },
+          aiAlert: req.aiAlert,
+          aiSuggestions: req.aiSuggestions,
+        ),
+      ),
+    );
+  }
+
+  void _openAthleteSessions(AthleteModel athlete) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => CoachAthleteSessionsScreen(athlete: athlete),
+      ),
+    );
+  }
+
+  Future<void> _logout() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Row(
+          children: [
+            Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 22),
+            SizedBox(width: 8),
+            Text(
+              'Log Out of Portal',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Are you sure you want to log out from the Coach Portal? You will need to log in again to review athlete telemetry.',
+          style: TextStyle(fontSize: 12.5, color: AppTheme.slateBlue, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('CANCEL', style: TextStyle(fontWeight: FontWeight.w800, color: AppTheme.slateBlue)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('LOG OUT', style: TextStyle(fontWeight: FontWeight.w900, color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true && mounted) {
+      await ApiService().logout();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('is_logged_in', false);
+      await prefs.remove('user_role');
+      if (mounted) {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(
+            builder: (_) => const CoachLoginScreen(showLoggedOutBanner: true),
+          ),
+          (route) => false,
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<Widget> pages = [
+      _buildRequestsPage(),
+      _buildAthletesPage(),
+      _buildDrillsPage(),
+      _buildProfilePage(),
+    ];
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: CyberGlassBackdrop(
+        showOrbs: true,
+        showPattern: true,
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              _buildTopBar(),
+              Expanded(
+                child: pages[_currentIndex],
+              ),
+              _buildNormalBottomNavBar(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Top Bar (Clean & Compact, No Overflow, Logout in Profile) ─────────────
+  Widget _buildTopBar() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 14, 4),
+      child: Row(
+        children: [
+          const Text(
+            'HEXGEN COACH',
+            style: TextStyle(
+              fontWeight: FontWeight.w900,
+              fontSize: 16.5,
+              color: AppTheme.navyBlue,
+              letterSpacing: 0.6,
+              fontFamily: 'Roboto',
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+            decoration: BoxDecoration(
+              color: const Color(0xFFE0F2FE).withValues(alpha: 0.85),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.8)),
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.verified_user_rounded, size: 11, color: AppTheme.electricBlue),
+                SizedBox(width: 3),
+                Text(
+                  'BCCI Mentor',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.electricBlue,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Spacer(),
+          // Coach Avatar -> Profile Tab (where full logout is located)
+          GestureDetector(
+            onTap: () => setState(() => _currentIndex = 3),
+            child: CircleAvatar(
+              radius: 16,
+              backgroundColor: AppTheme.electricBlue,
+              child: Text(
+                widget.coachName.isNotEmpty ? widget.coachName[0].toUpperCase() : 'C',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w900,
+                  fontFamily: 'Roboto',
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // PAGE 0: REQUESTS & REVIEWS (Matching SessionsTab Aesthetics)
+  // ═══════════════════════════════════════════════════════════════════════════
+  Widget _buildRequestsPage() {
+    final pendingRequests = _demoState.playerRequests;
+    final submittedReviews = _demoState.allReviews;
+
+    return ListView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+      children: [
+        // ── 1. Top Segmented Selector (Matching SessionsTab) ─────────────────
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(23),
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+              child: Container(
+                height: 46,
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(23),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.2),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF1C3E78).withValues(alpha: 0.06),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => setState(() => _requestsSubTab = 0),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          decoration: BoxDecoration(
+                            gradient: _requestsSubTab == 0 ? AppTheme.primaryCtaGradient : null,
+                            borderRadius: BorderRadius.circular(20),
+                            boxShadow: _requestsSubTab == 0
+                                ? [
+                                    BoxShadow(
+                                      color: AppTheme.electricBlue.withValues(alpha: 0.35),
+                                      blurRadius: 8,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: Center(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.pending_actions_rounded,
+                                  size: 15,
+                                  color: _requestsSubTab == 0 ? Colors.white : AppTheme.navyBlue,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'PENDING QUEUE (${pendingRequests.length})',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.3,
+                                    color: _requestsSubTab == 0 ? Colors.white : AppTheme.navyBlue,
+                                    fontFamily: 'Roboto',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => setState(() => _requestsSubTab = 1),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          decoration: BoxDecoration(
+                            gradient: _requestsSubTab == 1 ? AppTheme.primaryCtaGradient : null,
+                            borderRadius: BorderRadius.circular(20),
+                            boxShadow: _requestsSubTab == 1
+                                ? [
+                                    BoxShadow(
+                                      color: AppTheme.electricBlue.withValues(alpha: 0.35),
+                                      blurRadius: 8,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: Center(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.history_rounded,
+                                  size: 15,
+                                  color: _requestsSubTab == 1 ? Colors.white : AppTheme.navyBlue,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'SUBMITTED (${submittedReviews.length})',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.3,
+                                    color: _requestsSubTab == 1 ? Colors.white : AppTheme.navyBlue,
+                                    fontFamily: 'Roboto',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+
+        // ── 2. Live AI HUD Banner (Matching SessionsTab) ─────────────────────
+        _buildCoachLiveHudBanner(),
+        const SizedBox(height: 12),
+
+        // ── 3. Telemetry KPI Snapshot Bar (Matching SessionsTab) ────────────
+        _buildCoachTelemetryKpiBar(
+          pending: pendingRequests.length,
+          reviewed: submittedReviews.length,
+          athletes: _demoState.athletes.length,
+        ),
+        const SizedBox(height: 14),
+
+        // ── 4. Main Queue or History Content ─────────────────────────────────
+        if (_requestsSubTab == 0) ...[
+          if (pendingRequests.isEmpty)
+            _buildEmptyState(
+              icon: Icons.done_all_rounded,
+              title: 'Review Queue Clear!',
+              subtitle: 'All athlete deliveries have been reviewed with pose feedback.',
+              color: const Color(0xFF10B981),
+            )
+          else
+            ...pendingRequests.asMap().entries.map((entry) {
+              return _buildHighClarityRequestCard(entry.key, entry.value);
+            }),
+        ] else ...[
+          if (submittedReviews.isEmpty)
+            _buildEmptyState(
+              icon: Icons.rate_review_outlined,
+              title: 'No Reviews Submitted Yet',
+              subtitle: 'Feedbacks and drill prescriptions you publish will appear here.',
+              color: AppTheme.electricBlue,
+            )
+          else
+            ...submittedReviews.asMap().entries.map((entry) {
+              return _buildHighClaritySubmittedCard(entry.key, entry.value);
+            }),
+        ],
+
+        const SizedBox(height: 14),
+
+        // ── 5. Today's Net Coaching Schedule ─────────────────────────────────
+        _buildTodayScheduleSection(),
+      ],
+    );
+  }
+
+  // ── Quick Live Session HUD Action Banner (Player-Aware & High Clarity) ────
+  Widget _buildCoachLiveHudBanner() {
+    final pendingRequests = _demoState.playerRequests;
+    final hasPending = pendingRequests.isNotEmpty;
+    final nextReq = hasPending ? pendingRequests.first : null;
+
+    final badgeText = hasPending
+        ? '⚡ NEXT UP IN QUEUE • ${pendingRequests.length} PENDING'
+        : '✓ ALL REVIEWS COMPLETED';
+    final titleText = hasPending
+        ? '${nextReq!.athleteName} (${nextReq.ballTitle})'
+        : 'Review Queue Clear';
+    final subtitleText = hasPending
+        ? '${nextReq!.speed} • ${nextReq.academy}'
+        : 'All athlete submissions reviewed.';
+    final buttonText = hasPending
+        ? 'Review ${nextReq!.athleteName.split(" ").first} ⚡'
+        : 'Browse Athletes ⚡';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 2),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF0038B8), Color(0xFF0057FF), Color(0xFF00D4FF)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: AppTheme.electricBlue.withValues(alpha: 0.35),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.25),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    badgeText,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  titleText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w900,
+                    height: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitleText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.9),
+                    fontSize: 11,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                GestureDetector(
+                  onTap: () {
+                    if (hasPending && nextReq != null) {
+                      _openRequestFeedbackStudio(nextReq);
+                    } else {
+                      setState(() => _currentIndex = 1);
+                    }
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.1),
+                          blurRadius: 6,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      buttonText,
+                      style: const TextStyle(
+                        color: AppTheme.electricBlue,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Container(
+            width: 72,
+            height: 72,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.2),
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white.withValues(alpha: 0.4), width: 1.5),
+            ),
+            child: hasPending && nextReq != null
+                ? ClipOval(
+                    child: Image.network(
+                      nextReq.avatar,
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) => const Center(
+                        child: Text('🏏', style: TextStyle(fontSize: 34)),
+                      ),
+                    ),
+                  )
+                : const Center(
+                    child: Text('🏆', style: TextStyle(fontSize: 36)),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Telemetry KPI Snapshot Bar (Exact Style of SessionsTab) ────────────────
+  Widget _buildCoachTelemetryKpiBar({
+    required int pending,
+    required int reviewed,
+    required int athletes,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.88),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.95), width: 1.2),
+        boxShadow: [
+          BoxShadow(
+            color: AppTheme.navyBlue.withValues(alpha: 0.05),
+            blurRadius: 12,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: [
+          _buildKpiItem('QUEUE', '$pending', 'Clips', const Color(0xFFEF4444)),
+          Container(width: 1, height: 32, color: const Color(0xFFE2E8F0)),
+          _buildKpiItem('REVIEWED', '$reviewed', 'Done', const Color(0xFF10B981)),
+          Container(width: 1, height: 32, color: const Color(0xFFE2E8F0)),
+          _buildKpiItem('ATHLETES', '$athletes', 'Active', const Color(0xFF0057FF)),
+          Container(width: 1, height: 32, color: const Color(0xFFE2E8F0)),
+          _buildKpiItem('SCORE', '4.9★', 'Top Coach', const Color(0xFFF59E0B)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKpiItem(String label, String value, String unit, Color accent) {
+    return Column(
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 9,
+            fontWeight: FontWeight.w800,
+            color: AppTheme.slateBlue,
+            letterSpacing: 0.5,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w900,
+                color: accent,
+                fontFamily: 'Roboto',
+              ),
+            ),
+            const SizedBox(width: 3),
+            Text(
+              unit,
+              style: const TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.slateBlue,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // ── High Clarity Request Card (Exact Style of HexgenCard in SessionsTab) ──
+  Widget _buildHighClarityRequestCard(int index, PlayerReviewRequest req) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: HexgenCard(
+        hasGlow: true,
+        hasTopAccent: index == 0,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Top Badge Row
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                HexgenBadge(
+                  label: req.athleteId,
+                  variant: HexgenBadgeVariant.primary,
+                  fontSize: 9,
+                ),
+                HexgenBadge(
+                  label: 'ACTION REQUIRED',
+                  variant: HexgenBadgeVariant.volt,
+                  fontSize: 8.5,
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+
+            // Athlete Header
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundImage: NetworkImage(req.avatar),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        req.athleteName,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w900,
+                          color: AppTheme.navyBlue,
+                          fontFamily: 'Roboto',
+                        ),
+                      ),
+                      Text(
+                        '${req.academy} • ${req.location}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppTheme.slateBlue,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+
+            // Delivery Title
+            Text(
+              req.ballTitle,
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w900,
+                color: AppTheme.navyBlue,
+                fontFamily: 'Roboto',
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${req.time} • ${req.lane}',
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppTheme.slateBlue,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 10),
+
+            // AI Telemetry Snapshot Badges (Like in SessionsTab)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppTheme.iceBlue,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFD6E8FD)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.speed_rounded, size: 14, color: AppTheme.electricBlue),
+                      const SizedBox(width: 4),
+                      Text(
+                        req.speed,
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const Icon(Icons.straighten_rounded, size: 13, color: Color(0xFF10B981)),
+                      const SizedBox(width: 4),
+                      Text(
+                        req.length,
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppTheme.navyBlue),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const Icon(Icons.trending_up_rounded, size: 13, color: Color(0xFFF59E0B)),
+                      const SizedBox(width: 4),
+                      Text(
+                        req.swing,
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppTheme.navyBlue),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+
+            // AI Suggestion Box
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF3C7).withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFFDE68A)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.auto_awesome_rounded, size: 13, color: Color(0xFFD97706)),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      req.aiAlert,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // CTA Button
+            HexgenButton(
+              text: 'START REVIEW ⚡',
+              icon: Icons.play_circle_fill_rounded,
+              height: 38,
+              fontSize: 11,
+              onPressed: () => _openRequestFeedbackStudio(req),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── High Clarity Submitted Card (Shows Published Feedbacks) ────────────────
+  Widget _buildHighClaritySubmittedCard(int index, Map<String, dynamic> rev) {
+    final athleteName = rev['athleteName'] ?? 'Athlete';
+    final athleteId = rev['athleteId'] ?? 'HX-9821';
+    final ballTitle = rev['ball'] ?? rev['session'] ?? 'Delivery Review';
+    final rating = rev['rating'] ?? '4.9';
+    final date = rev['date'] ?? 'TODAY';
+    final focus = rev['focus'] ?? 'Maintain leading elbow elevation.';
+    final drill = rev['drill'] ?? '6 Slow Shadow Drives';
+    final voiceNote = rev['voiceNote'];
+    final refImage = rev['referenceImage'];
+    final snappedBytes = rev['snappedBytes'] as Uint8List?;
+    final referenceBytes = rev['referenceBytes'] as Uint8List?;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: HexgenCard(
+        hasGlow: true,
+        hasTopAccent: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                HexgenBadge(
+                  label: athleteId,
+                  variant: HexgenBadgeVariant.primary,
+                  fontSize: 9,
+                ),
+                HexgenBadge(
+                  label: 'PUBLISHED',
+                  variant: HexgenBadgeVariant.gold,
+                  fontSize: 8.5,
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+
+            Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981).withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.task_alt_rounded, color: Color(0xFF10B981), size: 20),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        athleteName,
+                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
+                      ),
+                      Text(
+                        '$date • $ballTitle',
+                        style: const TextStyle(fontSize: 11, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
+                      ),
+                    ],
+                  ),
+                ),
+                Row(
+                  children: [
+                    const Icon(Icons.star_rounded, color: Color(0xFFF59E0B), size: 16),
+                    const SizedBox(width: 2),
+                    Text(
+                      rating,
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+
+            // Focus Quote Box
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDF4),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFF86EFAC)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.format_quote_rounded, size: 15, color: Color(0xFF10B981)),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      focus,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF065F46), height: 1.3),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+
+            // Badges row
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppTheme.iceBlue,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.fitness_center_rounded, size: 11, color: AppTheme.electricBlue),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          drill,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.electricBlue),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (voiceNote != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFECFDF5),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.mic_rounded, size: 11, color: Color(0xFF10B981)),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Audio Memo ($voiceNote)',
+                          style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: Color(0xFF065F46)),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (refImage != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.image_rounded, size: 11, color: AppTheme.electricBlue),
+                        SizedBox(width: 4),
+                        Text(
+                          'Reference Attached',
+                          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.electricBlue),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+            if (snappedBytes != null || referenceBytes != null) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  if (snappedBytes != null)
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Stack(
+                          children: [
+                            Image.memory(
+                              snappedBytes,
+                              height: 70,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            ),
+                            Positioned(
+                              bottom: 4,
+                              left: 4,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.75),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: const Text(
+                                  '⚡ SNAPPED FRAME',
+                                  style: TextStyle(fontSize: 7.5, fontWeight: FontWeight.w800, color: Colors.white),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (snappedBytes != null && referenceBytes != null)
+                    const SizedBox(width: 8),
+                  if (referenceBytes != null)
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Stack(
+                          children: [
+                            Image.memory(
+                              referenceBytes,
+                              height: 70,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            ),
+                            Positioned(
+                              bottom: 4,
+                              left: 4,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.75),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: const Text(
+                                  '📁 PRO REFERENCE',
+                                  style: TextStyle(fontSize: 7.5, fontWeight: FontWeight.w800, color: Colors.white),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+
+            HexgenButton(
+              text: 'VIEW FULL REPORT & BIOMECHANICAL WAGON',
+              isOutlined: true,
+              height: 38,
+              fontSize: 10.5,
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (context) => const CoachFeedbackScreen()),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTodayScheduleSection() {
+    return HexgenCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.calendar_today_rounded, size: 15, color: AppTheme.electricBlue),
+                  SizedBox(width: 8),
+                  Text(
+                    'TODAY’S NET COACHING',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: AppTheme.navyBlue, letterSpacing: 0.5),
+                  ),
+                ],
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(color: AppTheme.iceBlue, borderRadius: BorderRadius.circular(8)),
+                child: const Text('2 SESSIONS', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: AppTheme.electricBlue)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _buildScheduleItem('05:00 PM', 'Lane 3 • Hexgen Turf', 'Arjun Kumar', 'Front Foot Drive Mastery', true),
+          const SizedBox(height: 8),
+          _buildScheduleItem('06:30 PM', 'Lane 1 • Synthetic Turf', 'Rahul Kumar', 'Pace In-Swing Reaction', false),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildScheduleItem(String time, String lane, String athlete, String focus, bool isLive) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppTheme.cardBorderColor),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 4,
+            height: 34,
+            decoration: BoxDecoration(
+              color: isLive ? const Color(0xFF10B981) : AppTheme.electricBlue,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$athlete • $focus',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppTheme.navyBlue),
+                ),
+                Text(
+                  '$time  •  $lane',
+                  style: const TextStyle(fontSize: 10.5, color: AppTheme.slateBlue),
+                ),
+              ],
+            ),
+          ),
+          if (isLive)
+            const HexgenBadge(label: 'LIVE SOON', variant: HexgenBadgeVariant.volt, fontSize: 8),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState({required IconData icon, required String title, required String subtitle, required Color color}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 36),
+      child: Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: color.withValues(alpha: 0.1), shape: BoxShape.circle),
+            child: Icon(icon, size: 32, color: color),
+          ),
+          const SizedBox(height: 12),
+          Text(title, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue)),
+          const SizedBox(height: 4),
+          Text(subtitle, style: const TextStyle(fontSize: 11.5, color: AppTheme.slateBlue)),
+        ],
+      ),
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // PAGE 1: SQUAD & ATHLETES (Cohort Level Batches + Roster)
+  // ═══════════════════════════════════════════════════════════════════════════
+  Widget _buildAthletesPage() {
+    return Column(
+      children: [
+        // Sub-toggle: Training Squads vs Athletes Roster
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(23),
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+              child: Container(
+                height: 44,
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(23),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.2),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF1C3E78).withValues(alpha: 0.06),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => setState(() => _squadSubTab = 0),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          decoration: BoxDecoration(
+                            gradient: _squadSubTab == 0 ? AppTheme.primaryCtaGradient : null,
+                            borderRadius: BorderRadius.circular(20),
+                            boxShadow: _squadSubTab == 0
+                                ? [
+                                    BoxShadow(
+                                      color: AppTheme.electricBlue.withValues(alpha: 0.35),
+                                      blurRadius: 8,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: Center(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.groups_rounded,
+                                  size: 15,
+                                  color: _squadSubTab == 0 ? Colors.white : AppTheme.navyBlue,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'TRAINING SQUADS (${_demoState.squadGroups.length})',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.3,
+                                    color: _squadSubTab == 0 ? Colors.white : AppTheme.navyBlue,
+                                    fontFamily: 'Roboto',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => setState(() => _squadSubTab = 1),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          decoration: BoxDecoration(
+                            gradient: _squadSubTab == 1 ? AppTheme.primaryCtaGradient : null,
+                            borderRadius: BorderRadius.circular(20),
+                            boxShadow: _squadSubTab == 1
+                                ? [
+                                    BoxShadow(
+                                      color: AppTheme.electricBlue.withValues(alpha: 0.35),
+                                      blurRadius: 8,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: Center(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.person_search_rounded,
+                                  size: 15,
+                                  color: _squadSubTab == 1 ? Colors.white : AppTheme.navyBlue,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'ATHLETES ROSTER (${_demoState.athletes.length})',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.3,
+                                    color: _squadSubTab == 1 ? Colors.white : AppTheme.navyBlue,
+                                    fontFamily: 'Roboto',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+
+        Expanded(
+          child: _squadSubTab == 0 ? _buildSquadGroupsView() : _buildAthletesRosterView(),
+        ),
+      ],
+    );
+  }
+
+  // ── Training Squad Cohorts View (Filtered by Level) ────────────────────────
+  Widget _buildSquadGroupsView() {
+    final allSquads = _demoState.squadGroups;
+    var filtered = allSquads;
+    if (_selectedSquadLevelFilter != 'ALL') {
+      filtered = filtered.where((s) => s.level == _selectedSquadLevelFilter).toList();
+    }
+
+    const levels = [
+      {'key': 'ALL', 'label': '⚡ All Cohorts'},
+      {'key': 'Master Athlete', 'label': '🌟 Master Level'},
+      {'key': 'Pro Athlete', 'label': '🎯 Pro Level'},
+      {'key': 'Emerging Athlete', 'label': '🌱 Emerging'},
+    ];
+
+    return ListView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+      children: [
+        // Action Hero Banner for Squad Cohorts (Exact Style as Player Booking Tab)
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF0038B8), Color(0xFF0057FF), Color(0xFF00D4FF)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(18),
+            boxShadow: [
+              BoxShadow(
+                color: AppTheme.electricBlue.withValues(alpha: 0.35),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.25),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '⚡ ${allSquads.length} TIER-CALIBRATED COHORTS',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Manage Squad Batches',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Group athletes by level & manage coaching cohorts.',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.9),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    GestureDetector(
+                      onTap: () => _openCreateSquadSheet(),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.1),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: const Text(
+                          '+ Create Squad Batch ⚡',
+                          style: TextStyle(
+                            color: AppTheme.electricBlue,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: const Center(
+                  child: Text(
+                    '👥',
+                    style: TextStyle(fontSize: 40),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Level Filter Chips
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: levels.map((lvl) {
+              final isSel = _selectedSquadLevelFilter == lvl['key'];
+              return GestureDetector(
+                onTap: () => setState(() => _selectedSquadLevelFilter = lvl['key']!),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  margin: const EdgeInsets.only(right: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+                  decoration: BoxDecoration(
+                    gradient: isSel ? AppTheme.primaryCtaGradient : null,
+                    color: isSel ? null : Colors.white.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(20),
+                    border: isSel ? null : Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.2),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF1C3E78).withValues(alpha: isSel ? 0.2 : 0.04),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Text(
+                    lvl['label']!,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: isSel ? FontWeight.w800 : FontWeight.w600,
+                      color: isSel ? Colors.white : AppTheme.navyBlue,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        if (filtered.isEmpty)
+          _buildEmptyState(
+            icon: Icons.groups_outlined,
+            title: 'No Squads at this Level',
+            subtitle: 'Create a new training cohort with "+ CREATE SQUAD BATCH".',
+            color: AppTheme.electricBlue,
+          )
+        else
+          ...filtered.map((squad) => _buildHighClaritySquadCard(squad)),
+      ],
+    );
+  }
+
+  Widget _buildHighClaritySquadCard(SquadGroupModel group) {
+    // Look up athletes in this squad
+    final squadAthletes = _demoState.athletes
+        .where((a) => group.athleteIds.contains(a.id))
+        .toList();
+
+    HexgenBadgeVariant levelVariant;
+    if (group.level.contains('Master')) {
+      levelVariant = HexgenBadgeVariant.volt;
+    } else if (group.level.contains('Pro')) {
+      levelVariant = HexgenBadgeVariant.primary;
+    } else {
+      levelVariant = HexgenBadgeVariant.gold;
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: HexgenCard(
+        hasGlow: true,
+        hasTopAccent: group.level.contains('Master'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Top Badge Row
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                HexgenBadge(
+                  label: group.level.toUpperCase(),
+                  variant: levelVariant,
+                  fontSize: 9,
+                ),
+                HexgenBadge(
+                  label: group.category.toUpperCase(),
+                  variant: HexgenBadgeVariant.primary,
+                  fontSize: 8.5,
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+
+            // Squad Name & Academy
+            Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: AppTheme.electricBlue.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppTheme.electricBlue.withValues(alpha: 0.2)),
+                  ),
+                  child: const Icon(Icons.sports_cricket_rounded, color: AppTheme.electricBlue, size: 24),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        group.name,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.navyBlue,
+                          fontFamily: 'Roboto',
+                        ),
+                      ),
+                      Text(
+                        '${group.academy} • ${group.athleteIds.length} Athletes',
+                        style: const TextStyle(fontSize: 11, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // Enrolled Athletes Avatar Stack & Names
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.cardBorderColor),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'ENROLLED ATHLETES',
+                    style: TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.slateBlue,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      // Avatars overlap
+                      SizedBox(
+                        height: 28,
+                        width: (squadAthletes.length * 20.0 + 10.0).clamp(28.0, 100.0),
+                        child: Stack(
+                          children: squadAthletes.asMap().entries.map((entry) {
+                            final idx = entry.key;
+                            final a = entry.value;
+                            return Positioned(
+                              left: idx * 18.0,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: Colors.white, width: 2),
+                                ),
+                                child: CircleAvatar(
+                                  radius: 12,
+                                  backgroundImage: NetworkImage(a.avatar),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          squadAthletes.map((a) => a.name.split(' ').first).join(', '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.navyBlue,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+
+            // Focus Drill & Avg Speed strip
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppTheme.iceBlue,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFD6E8FD)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.fitness_center_rounded, size: 14, color: AppTheme.electricBlue),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Drill: ${group.focusDrill}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.navyBlue,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.speed_rounded, size: 12, color: AppTheme.electricBlue),
+                        const SizedBox(width: 3),
+                        Text(
+                          group.avgSpeed,
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w900,
+                            color: AppTheme.navyBlue,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // Squad Management Actions (Pure Squad Management)
+            Row(
+              children: [
+                Expanded(
+                  child: HexgenButton(
+                    text: 'EDIT SQUAD ✏️',
+                    icon: Icons.edit_note_rounded,
+                    height: 38,
+                    fontSize: 10.5,
+                    onPressed: () => _openCreateSquadSheet(existingSquad: group),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                InkWell(
+                  onTap: () {
+                    showDialog(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        backgroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                        title: const Text(
+                          'Delete Squad Cohort?',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppTheme.navyBlue),
+                        ),
+                        content: Text(
+                          'Are you sure you want to remove "${group.name}"? Athletes will remain in your academy roster.',
+                          style: const TextStyle(fontSize: 12, color: AppTheme.slateBlue),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: const Text('Cancel', style: TextStyle(color: AppTheme.slateBlue, fontWeight: FontWeight.w600)),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              _demoState.deleteSquadGroup(group.id);
+                              Navigator.pop(ctx);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Squad "${group.name}" deleted.'),
+                                  backgroundColor: AppTheme.navyBlue,
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                            },
+                            child: const Text('Delete', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700)),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEE2E2),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFFECACA)),
+                    ),
+                    child: const Icon(Icons.delete_outline_rounded, color: Color(0xFFEF4444), size: 18),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Athletes Roster View (Academy Roster) ──────────────────────────────────
+  Widget _buildAthletesRosterView() {
+    final allAthletes = _demoState.athletes;
+    final search = _searchCtrl.text.trim().toLowerCase();
+
+    var filtered = allAthletes.where((a) {
+      if (search.isEmpty) return true;
+      return a.name.toLowerCase().contains(search) ||
+          a.id.toLowerCase().contains(search) ||
+          a.academy.toLowerCase().contains(search) ||
+          a.location.toLowerCase().contains(search) ||
+          a.role.toLowerCase().contains(search);
+    }).toList();
+
+    if (_selectedAcademyFilter != 'ALL') {
+      filtered = filtered.where((a) => a.academy == _selectedAcademyFilter).toList();
+    }
+
+    final Map<String, List<AthleteModel>> grouped = {};
+    for (var a in filtered) {
+      grouped.putIfAbsent(a.academy, () => []).add(a);
+    }
+
+    final academies = _demoState.academies;
+
+    return Column(
+      children: [
+        // ── 1. Search Field ──────────────────────────────────────────────────
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.2),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF1C3E78).withValues(alpha: 0.05),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: TextField(
+                  controller: _searchCtrl,
+                  onChanged: (value) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: 'Search athletes by name, ID, or city...',
+                    hintStyle: const TextStyle(color: AppTheme.slateBlue, fontSize: 13),
+                    prefixIcon: const Icon(
+                      Icons.search_rounded,
+                      color: AppTheme.electricBlue,
+                      size: 20,
+                    ),
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.person_add_rounded, color: AppTheme.electricBlue, size: 20),
+                      onPressed: _openAddPlayerSheet,
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                    border: InputBorder.none,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+
+        // ── 2. Interactive Academy Filter Pills ───────────────────────────────
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                _buildAcademyFilterPill('ALL', '🏆 All Academies (${allAthletes.length})'),
+                ...academies.map((ac) => _buildAcademyFilterPill(ac, '🏏 $ac')),
+              ],
+            ),
+          ),
+        ),
+
+        // ── 3. Athletes List ─────────────────────────────────────────────────
+        Expanded(
+          child: grouped.isEmpty
+              ? const Center(
+                  child: Text('No athletes match your search.', style: TextStyle(fontSize: 12, color: AppTheme.slateBlue)),
+                )
+              : ListView.builder(
+                  physics: const BouncingScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 120),
+                  itemCount: grouped.keys.length,
+                  itemBuilder: (ctx, i) {
+                    final academyName = grouped.keys.elementAt(i);
+                    final roster = grouped[academyName]!;
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Academy Header
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.school_rounded, size: 14, color: AppTheme.electricBlue),
+                                const SizedBox(width: 6),
+                                Text(
+                                  academyName.toUpperCase(),
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w900,
+                                    color: AppTheme.navyBlue,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  '${roster.length} ATHLETES',
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.electricBlue,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+
+                          ...roster.map((athlete) => _buildHighClarityAthleteCard(athlete)),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAcademyFilterPill(String value, String label) {
+    final isSelected = _selectedAcademyFilter == value;
+    return GestureDetector(
+      onTap: () => setState(() => _selectedAcademyFilter = value),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        margin: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          gradient: isSelected ? AppTheme.primaryCtaGradient : null,
+          color: isSelected ? null : Colors.white.withValues(alpha: 0.65),
+          borderRadius: BorderRadius.circular(20),
+          border: isSelected
+              ? null
+              : Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.2),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: AppTheme.electricBlue.withValues(alpha: 0.3),
+                    blurRadius: 8,
+                    offset: const Offset(0, 3),
+                  ),
+                ]
+              : [
+                  BoxShadow(
+                    color: const Color(0xFF1C3E78).withValues(alpha: 0.05),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+            color: isSelected ? Colors.white : AppTheme.navyBlue,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHighClarityAthleteCard(AthleteModel athlete) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: HexgenCard(
+        hasGlow: true,
+        onTap: () => _openAthleteSessions(athlete),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 24,
+                  backgroundImage: NetworkImage(athlete.avatar),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            athlete.name,
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w900,
+                              color: AppTheme.navyBlue,
+                              fontFamily: 'Roboto',
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          HexgenBadge(
+                            label: athlete.level,
+                            variant: HexgenBadgeVariant.volt,
+                            fontSize: 8.5,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${athlete.role} • ${athlete.id}',
+                        style: const TextStyle(fontSize: 11.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          const Icon(Icons.location_on_outlined, size: 12, color: AppTheme.slateBlue),
+                          const SizedBox(width: 3),
+                          Text(
+                            athlete.location,
+                            style: const TextStyle(fontSize: 11, color: AppTheme.slateBlue),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.arrow_forward_ios_rounded, color: AppTheme.electricBlue, size: 16),
+              ],
+            ),
+            const SizedBox(height: 10),
+            // Telemetry Snapshot Bar Inside Athlete Card
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppTheme.iceBlue,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFD6E8FD)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _athleteMiniStat('SESSIONS', athlete.sessions, Icons.videocam_rounded),
+                  _athleteMiniStat('AVG SPEED', athlete.avgSpeed, Icons.speed_rounded),
+                  _athleteMiniStat('LAST ACTIVE', athlete.lastActive, Icons.history_rounded),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _athleteMiniStat(String label, String value, IconData icon) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 12, color: AppTheme.electricBlue),
+        const SizedBox(width: 4),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: AppTheme.slateBlue)),
+            Text(value, style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue)),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // PAGE 2: DRILLS (Practice Prescription & YouTube Video Integration)
+  // ═══════════════════════════════════════════════════════════════════════════
+  Widget _buildDrillsPage() {
+    final allDrills = _demoState.drillsLibrary;
+
+    var filtered = allDrills;
+    if (_selectedDrillsCategoryFilter != 'ALL') {
+      filtered = filtered.where((d) => d.category.toUpperCase().contains(_selectedDrillsCategoryFilter)).toList();
+    }
+
+    const categories = [
+      {'key': 'ALL', 'label': '⚡ All Drills'},
+      {'key': 'BATTING', 'label': '🏏 Batting'},
+      {'key': 'PACE', 'label': '⚡ Pace & Seam'},
+      {'key': 'SPIN', 'label': '🔄 Spin & Turn'},
+      {'key': 'KINETIC', 'label': '🧬 Kinetic Chain'},
+    ];
+
+    return ListView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+      children: [
+        // Create Drill Action Banner (Exact Style as Player Booking Tab)
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF0038B8), Color(0xFF0057FF), Color(0xFF00D4FF)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(18),
+            boxShadow: [
+              BoxShadow(
+                color: AppTheme.electricBlue.withValues(alpha: 0.35),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.25),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '⚡ ${allDrills.length} YOUTUBE DRILLS READY',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Prescribe Technical Drills',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        height: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Assign video practice sets directly to squads or athletes.',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.9),
+                        fontSize: 11,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    GestureDetector(
+                      onTap: () => _openDispatchDrillSheet(),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.1),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: const Text(
+                          '+ Create Custom Drill ⚡',
+                          style: TextStyle(
+                            color: AppTheme.electricBlue,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: const Center(
+                  child: Text(
+                    '🎯',
+                    style: TextStyle(fontSize: 40),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Category Filter Chips
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: categories.map((cat) {
+              final isSel = _selectedDrillsCategoryFilter == cat['key'];
+              return GestureDetector(
+                onTap: () => setState(() => _selectedDrillsCategoryFilter = cat['key']!),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  margin: const EdgeInsets.only(right: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+                  decoration: BoxDecoration(
+                    gradient: isSel ? AppTheme.primaryCtaGradient : null,
+                    color: isSel ? null : Colors.white.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(20),
+                    border: isSel ? null : Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.2),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF1C3E78).withValues(alpha: isSel ? 0.2 : 0.04),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Text(
+                    cat['label']!,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: isSel ? FontWeight.w800 : FontWeight.w600,
+                      color: isSel ? Colors.white : AppTheme.navyBlue,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        ...filtered.map((drill) {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            child: HexgenCard(
+              hasGlow: true,
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: AppTheme.electricBlue.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppTheme.electricBlue.withValues(alpha: 0.2)),
+                        ),
+                        child: const Icon(Icons.fitness_center_rounded, color: AppTheme.electricBlue, size: 22),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    drill.title,
+                                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
+                                  ),
+                                ),
+                                HexgenBadge(
+                                  label: drill.level,
+                                  variant: drill.level.contains('Master')
+                                      ? HexgenBadgeVariant.volt
+                                      : (drill.level.contains('Pro') ? HexgenBadgeVariant.primary : HexgenBadgeVariant.gold),
+                                  fontSize: 8,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              '${drill.reps} • ${drill.category}',
+                              style: const TextStyle(fontSize: 11, color: AppTheme.electricBlue, fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+
+                  Text(
+                    drill.description,
+                    style: const TextStyle(fontSize: 11.5, color: AppTheme.slateBlue, height: 1.3),
+                  ),
+                  const SizedBox(height: 10),
+
+                  // YouTube Video Tutorial Reference Chip
+                  if (drill.youtubeUrl != null && drill.youtubeUrl!.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFFECACA)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.smart_display_rounded, size: 16, color: Color(0xFFDC2626)),
+                          const SizedBox(width: 6),
+                          const Expanded(
+                            child: Text(
+                              'YouTube Reference Tutorial Attached',
+                              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFF991B1B)),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFDC2626),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              'WATCH',
+                              style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w900, color: Colors.white),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  // Action Buttons: Dispatch to Squad vs Assign to Athlete
+                  Row(
+                    children: [
+                      Expanded(
+                        child: HexgenButton(
+                          text: 'TO SQUAD 👥',
+                          icon: Icons.groups_rounded,
+                          height: 36,
+                          fontSize: 10,
+                          onPressed: () => _openDispatchDrillSheet(drill: drill, initialDispatchType: 0),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: HexgenButton(
+                          text: 'TO ATHLETE 👤',
+                          icon: Icons.person_rounded,
+                          isOutlined: true,
+                          height: 36,
+                          fontSize: 10,
+                          onPressed: () => _openDispatchDrillSheet(drill: drill, initialDispatchType: 1),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        }),
+      ],
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // PAGE 3: COACH PROFILE & CREDENTIALS (LinkedIn Style - Complete & Rich)
+  // ═══════════════════════════════════════════════════════════════════════════
+  Widget _buildProfilePage() {
+    return ListView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+      children: [
+        // ── 1. LinkedIn Style Header Hero Card ──────────────────────────────
+        Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: AppTheme.cardBorderColor),
+            boxShadow: [
+              BoxShadow(
+                color: AppTheme.navyBlue.withValues(alpha: 0.05),
+                blurRadius: 14,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              // Cover banner
+              Container(
+                height: 110,
+                width: double.infinity,
+                decoration: const BoxDecoration(
+                  image: DecorationImage(
+                    image: NetworkImage(
+                      'https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?w=800&auto=format&fit=crop&q=80',
+                    ),
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                child: Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        Colors.black.withValues(alpha: 0.3),
+                        Colors.transparent,
+                        Colors.black.withValues(alpha: 0.6),
+                      ],
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                    ),
+                  ),
+                ),
+              ),
+
+              // Avatar overlapping banner
+              Transform.translate(
+                offset: const Offset(0, -32),
+                child: Column(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppTheme.electricBlue, width: 2.5),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.1),
+                            blurRadius: 8,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: const CircleAvatar(
+                        radius: 36,
+                        backgroundImage: NetworkImage(
+                          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          widget.coachName,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.navyBlue,
+                            fontFamily: 'Roboto',
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        const Icon(Icons.verified_rounded, color: AppTheme.electricBlue, size: 18),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'ID: ${widget.coachId} • ${widget.academyName}',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: AppTheme.slateBlue),
+                    ),
+                    const SizedBox(height: 8),
+
+                    // LinkedIn Tagline / Bio
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 16),
+                      child: Text(
+                        'Ex-First Class Cricketer & BCCI Certified Level-3 Coach. Specializing in High-Speed Batting Biomechanics, Kinetic Chain Sequencing & Match Pressure Conditioning.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppTheme.navyBlue,
+                          height: 1.4,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        HexgenBadge(
+                          label: 'BCCI LEVEL-3 MENTOR',
+                          variant: HexgenBadgeVariant.volt,
+                          fontSize: 8.5,
+                        ),
+                        SizedBox(width: 6),
+                        HexgenBadge(
+                          label: 'AI POSE CERTIFIED',
+                          variant: HexgenBadgeVariant.primary,
+                          fontSize: 8.5,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Coaching Career Stats Strip
+        Container(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppTheme.cardBorderColor),
+            boxShadow: [
+              BoxShadow(
+                color: AppTheme.navyBlue.withValues(alpha: 0.04),
+                blurRadius: 10,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              _buildCareerStat('12+ Yrs', 'Experience'),
+              _careerDivider(),
+              _buildCareerStat('184', 'Trained'),
+              _careerDivider(),
+              _buildCareerStat('4.9★', 'Rating'),
+              _careerDivider(),
+              _buildCareerStat('520+', 'Reviews'),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // ── 2. About Coach ──────────────────────────────────────────────────
+        HexgenCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.person_pin_rounded, color: AppTheme.electricBlue, size: 18),
+                  const SizedBox(width: 8),
+                  Text(
+                    'About ${widget.coachName}',
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.navyBlue,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                "Dedicated Cricket Mentor and Biomechanics Analyst with over 12 years of hands-on coaching across professional academies and Ranji Trophy camps.\n\n"
+                "My coaching philosophy blends physical movement precision with cognitive game awareness. Rather than reshaping your natural style, I use high-speed pose telemetry and video breakdowns to isolate power leaks, correct bat-swing arcs, and build rock-solid foundation balance.",
+                style: TextStyle(fontSize: 11.5, color: AppTheme.navyBlue, height: 1.45, fontWeight: FontWeight.w400),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'BIOMECHANICAL SPECIALIZATIONS',
+                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.slateBlue, letterSpacing: 0.5),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: const [
+                  _SpecChip('Batting Biomechanics'),
+                  _SpecChip('High Elbow Alignment'),
+                  _SpecChip('Pace In-Swing Reaction'),
+                  _SpecChip('Kinetic Chain Sync'),
+                  _SpecChip('Slow-Mo Video Telemetry'),
+                  _SpecChip('Footwork & Stance Stride'),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // ── 3. About the Sessions 📖 ─────────────────────────────────────────
+        HexgenCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.menu_book_rounded, color: AppTheme.electricBlue, size: 18),
+                  SizedBox(width: 8),
+                  Text(
+                    'About the Sessions 📖',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.navyBlue,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _buildSessionRow(
+                Icons.calendar_month_rounded,
+                'Availability',
+                'Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday',
+              ),
+              const Divider(height: 18, color: AppTheme.cardBorderColor),
+              _buildSessionRow(
+                Icons.group_rounded,
+                'Target Athletes',
+                'Junior (U-15), Senior (U-19), Professional League Batsmen',
+              ),
+              const Divider(height: 18, color: AppTheme.cardBorderColor),
+              _buildSessionRow(
+                Icons.video_camera_front_rounded,
+                'Session Formats',
+                '1-on-1 AI Net Sessions, Video Biomechanical Reviews, Live Zoom Mentorship',
+              ),
+              const Divider(height: 18, color: AppTheme.cardBorderColor),
+              _buildSessionRow(
+                Icons.location_on_rounded,
+                'Coaching Locations',
+                'HexGen Cricket Arena (Chennai), Hybrid AI Lanes, Online Remote Reviews',
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // ── 4. Fee & Packages 💸 ─────────────────────────────────────────────
+        HexgenCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.payments_rounded, color: Color(0xFF10B981), size: 18),
+                  SizedBox(width: 8),
+                  Text(
+                    'Fee & Packages 💸',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.navyBlue,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _buildPackageCard(
+                title: 'Standard Video Delivery Review',
+                tag: 'MOST POPULAR',
+                price: '₹799 / Review',
+                features: [
+                  'Frame-by-frame pose skeleton breakdown',
+                  'Voice memo & detailed posture verification',
+                  'Custom shadow practice drill assignment',
+                ],
+                isHighlighted: true,
+              ),
+              const SizedBox(height: 10),
+              _buildPackageCard(
+                title: 'Monthly Intensive Mentorship',
+                tag: 'COMPLETE ACCESS',
+                price: '₹3,499 / Month',
+                features: [
+                  'Up to 8 in-depth delivery & net reviews',
+                  'Weekly 1-on-1 video call analysis',
+                  'Customized training drill program & tracking',
+                ],
+                isHighlighted: false,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // ── 5. Awards & Recognitions 🎓 ──────────────────────────────────────
+        HexgenCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.school_rounded, color: Color(0xFFF59E0B), size: 18),
+                  SizedBox(width: 8),
+                  Text(
+                    'Awards & Recognitions 🎓',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.navyBlue,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _buildAwardItem('BCCI Level-3 High Performance Certified Coach (2018)'),
+              _buildAwardItem('TNCA Senior League Best Technical Mentor of the Year (2022)'),
+              _buildAwardItem('Ex-Ranji Trophy Top-Order Batsman with 48 First-Class Caps'),
+              _buildAwardItem('Author: "The Biomechanics of Power Hitting in T20"'),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+
+        // DIRECT LOG OUT BUTTON
+        Container(
+          width: double.infinity,
+          height: 48,
+          decoration: BoxDecoration(
+            color: const Color(0xFFFEF2F2),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFFECACA), width: 1.2),
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              onTap: _logout,
+              borderRadius: BorderRadius.circular(14),
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
+                  SizedBox(width: 8),
+                  Text(
+                    'LOG OUT OF COACH PORTAL',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFEF4444),
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSessionRow(IconData icon, String title, String value) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 15, color: AppTheme.electricBlue),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppTheme.slateBlue),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                value,
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: AppTheme.navyBlue, height: 1.3),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPackageCard({
+    required String title,
+    required String tag,
+    required String price,
+    required List<String> features,
+    required bool isHighlighted,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isHighlighted ? AppTheme.iceBlue : const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isHighlighted ? AppTheme.electricBlue : AppTheme.cardBorderColor,
+          width: isHighlighted ? 1.4 : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.navyBlue),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: isHighlighted ? AppTheme.electricBlue : AppTheme.slateBlue,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  tag,
+                  style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w700, color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            price,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: isHighlighted ? AppTheme.electricBlue : AppTheme.navyBlue,
+            ),
+          ),
+          const SizedBox(height: 6),
+          ...features.map((f) => Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Row(
+                  children: [
+                    Icon(Icons.check_circle_rounded, size: 11, color: isHighlighted ? AppTheme.electricBlue : const Color(0xFF10B981)),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        f,
+                        style: const TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                  ],
+                ),
+              )),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAwardItem(String title) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('• ', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.electricBlue)),
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: AppTheme.navyBlue, height: 1.3),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCareerStat(String value, String label) {
+    return Column(
+      children: [
+        Text(
+          value,
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: AppTheme.electricBlue, fontFamily: 'Roboto'),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          label,
+          style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.slateBlue),
+        ),
+      ],
+    );
+  }
+
+  Widget _careerDivider() => Container(width: 1, height: 26, color: const Color(0xFFE2E8F0));
+
+  // ── Bottom Navigation Bar (Identical to PlayerDashboardScreen) ─────────────
+  Widget _buildNormalBottomNavBar() {
+    return SafeArea(
+      top: false,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+        height: 64,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(28),
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.85),
+                  width: 1.2,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF1C3E78).withValues(alpha: 0.08),
+                    blurRadius: 18,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _buildNavItem(
+                    index: 0,
+                    label: 'Reviews',
+                    icon: Icons.mark_email_unread_outlined,
+                    activeIcon: Icons.mark_email_unread_rounded,
+                  ),
+                  _buildNavItem(
+                    index: 1,
+                    label: 'Squad',
+                    icon: Icons.groups_outlined,
+                    activeIcon: Icons.groups_rounded,
+                  ),
+                  _buildNavItem(
+                    index: 2,
+                    label: 'Drills',
+                    icon: Icons.fitness_center_outlined,
+                    activeIcon: Icons.fitness_center_rounded,
+                  ),
+                  _buildNavItem(
+                    index: 3,
+                    label: 'Profile',
+                    icon: Icons.person_outline_rounded,
+                    activeIcon: Icons.person_rounded,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNavItem({
+    required int index,
+    required String label,
+    required IconData icon,
+    required IconData activeIcon,
+  }) {
+    final isSelected = _currentIndex == index;
+
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => _currentIndex = index),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              isSelected ? activeIcon : icon,
+              size: 24,
+              color: isSelected ? AppTheme.electricBlue : AppTheme.slateBlue,
+            ),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                color: isSelected ? AppTheme.electricBlue : AppTheme.slateBlue,
+                letterSpacing: 0.1,
+                fontFamily: 'Roboto',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SpecChip extends StatelessWidget {
+  final String label;
+  const _SpecChip(this.label);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: AppTheme.iceBlue,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppTheme.lightBlue),
+      ),
+      child: Text(
+        label,
+        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppTheme.electricBlue),
+      ),
+    );
+  }
+}
