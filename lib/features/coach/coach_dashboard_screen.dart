@@ -879,11 +879,6 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                 return _buildLiveSubmittedReviewCard(entry.key, entry.value);
               }),
           ],
-
-          const SizedBox(height: 14),
-
-          // ── 5. Today's Net Coaching Schedule ─────────────────────────────────
-          _buildTodayScheduleSection(),
         ],
       ),
     );
@@ -1389,81 +1384,6 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildTodayScheduleSection() {
-    return HexgenCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.calendar_today_rounded, size: 15, color: AppTheme.electricBlue),
-                  SizedBox(width: 8),
-                  Text(
-                    'TODAY’S NET COACHING',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: AppTheme.navyBlue, letterSpacing: 0.5),
-                  ),
-                ],
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(color: AppTheme.iceBlue, borderRadius: BorderRadius.circular(8)),
-                child: const Text('2 SESSIONS', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: AppTheme.electricBlue)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          _buildScheduleItem('05:00 PM', 'Lane 3 • Hexgen Turf', 'Arjun Kumar', 'Front Foot Drive Mastery', true),
-          const SizedBox(height: 8),
-          _buildScheduleItem('06:30 PM', 'Lane 1 • Synthetic Turf', 'Rahul Kumar', 'Pace In-Swing Reaction', false),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildScheduleItem(String time, String lane, String athlete, String focus, bool isLive) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppTheme.cardBorderColor),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 4,
-            height: 34,
-            decoration: BoxDecoration(
-              color: isLive ? const Color(0xFF10B981) : AppTheme.electricBlue,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '$athlete • $focus',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppTheme.navyBlue),
-                ),
-                Text(
-                  '$time  •  $lane',
-                  style: const TextStyle(fontSize: 10.5, color: AppTheme.slateBlue),
-                ),
-              ],
-            ),
-          ),
-          if (isLive)
-            const HexgenBadge(label: 'LIVE SOON', variant: HexgenBadgeVariant.volt, fontSize: 8),
-        ],
       ),
     );
   }
