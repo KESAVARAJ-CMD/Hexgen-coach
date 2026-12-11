@@ -98,6 +98,11 @@ class _SessionInfoSheetContentState extends State<_SessionInfoSheetContent> {
   late final TextEditingController _formatsCtrl;
   late final TextEditingController _locationsCtrl;
 
+  bool _showCustomAvailability = false;
+  bool _showCustomTarget = false;
+  bool _showCustomFormats = false;
+  bool _showCustomLocations = false;
+
   static const _availabilityPresets = [
     'Mon - Sat • 6:00 AM - 8:00 PM',
     'Mon - Fri • 9:00 AM - 6:00 PM',
@@ -174,14 +179,26 @@ class _SessionInfoSheetContentState extends State<_SessionInfoSheetContent> {
     });
   }
 
-  Widget _buildChipGroup({
-    required String label,
+  bool _matchesPresets(String current, List<String> options) {
+    if (current.isEmpty) return true;
+    final items =
+        current.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty);
+    return items.every((item) => options.contains(item));
+  }
+
+  Widget _buildSessionSectionCard({
+    required IconData icon,
+    required String title,
+    required String subtitle,
     required List<String> options,
     required TextEditingController controller,
+    required bool showCustom,
+    required VoidCallback onToggleCustom,
     bool isMultiSelect = true,
+    String? hintText,
   }) {
     final currentText = controller.text.trim();
-    final selectedItems = isMultiSelect
+    final selectedSet = isMultiSelect
         ? currentText
             .split(',')
             .map((e) => e.trim())
@@ -189,67 +206,190 @@ class _SessionInfoSheetContentState extends State<_SessionInfoSheetContent> {
             .toSet()
         : <String>{};
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              'QUICK SELECT $label'.toUpperCase(),
-              style: const TextStyle(
-                fontSize: 9.5,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 0.5,
-                color: AppTheme.electricBlue,
+    final isCustomVisible =
+        showCustom || (currentText.isNotEmpty && !_matchesPresets(currentText, options));
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: [
+          BoxShadow(
+            color: AppTheme.navyBlue.withValues(alpha: 0.03),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: AppTheme.iceBlue,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(icon, size: 15, color: AppTheme.electricBlue),
               ),
-            ),
-            Text(
-              isMultiSelect ? 'Tap chips to toggle' : 'Tap chip to select',
-              style: const TextStyle(
-                fontSize: 9.5,
-                color: AppTheme.slateBlue,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: options.map((option) {
-            final isSelected = isMultiSelect
-                ? selectedItems.contains(option)
-                : currentText == option;
-            return ChoiceChip(
-              label: Text(
-                option,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                  color: isSelected ? Colors.white : AppTheme.navyBlue,
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title.toUpperCase(),
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.5,
+                        color: AppTheme.navyBlue,
+                      ),
+                    ),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 9.5,
+                        color: AppTheme.slateBlue,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              selected: isSelected,
-              selectedColor: AppTheme.electricBlue,
-              backgroundColor: const Color(0xFFF1F5F9),
-              side: BorderSide(
-                color: isSelected
-                    ? AppTheme.electricBlue
-                    : AppTheme.cardBorderColor,
+              InkWell(
+                onTap: onToggleCustom,
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isCustomVisible
+                        ? AppTheme.iceBlue
+                        : const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isCustomVisible
+                            ? Icons.check_rounded
+                            : Icons.edit_outlined,
+                        size: 12,
+                        color: AppTheme.electricBlue,
+                      ),
+                      const SizedBox(width: 3),
+                      Text(
+                        isCustomVisible ? 'Done' : 'Custom',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.electricBlue,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-              onSelected: (_) {
-                if (isMultiSelect) {
-                  _toggleMultiSelectChip(controller, option);
-                } else {
-                  _selectSingleChip(controller, option);
-                }
-              },
-            );
-          }).toList(),
-        ),
-        const SizedBox(height: 8),
-      ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: options.map((option) {
+              final isSelected = isMultiSelect
+                  ? selectedSet.contains(option)
+                  : currentText == option;
+              return GestureDetector(
+                onTap: () {
+                  if (isMultiSelect) {
+                    _toggleMultiSelectChip(controller, option);
+                  } else {
+                    _selectSingleChip(controller, option);
+                  }
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 11, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? const Color(0xFFEFF6FF)
+                        : const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: isSelected
+                          ? AppTheme.electricBlue
+                          : const Color(0xFFE2E8F0),
+                      width: isSelected ? 1.4 : 1.0,
+                    ),
+                    boxShadow: isSelected
+                        ? [
+                            BoxShadow(
+                              color: AppTheme.electricBlue
+                                  .withValues(alpha: 0.12),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
+                            )
+                          ]
+                        : null,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isSelected) ...[
+                        const Icon(
+                          Icons.check_circle_rounded,
+                          size: 13,
+                          color: AppTheme.electricBlue,
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        option,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight:
+                              isSelected ? FontWeight.w800 : FontWeight.w600,
+                          color: isSelected
+                              ? AppTheme.navyBlue
+                              : const Color(0xFF475569),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 10),
+          TextFormField(
+            controller: controller,
+            maxLines: 2,
+            style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.navyBlue),
+            decoration: InputDecoration(
+              hintText: hintText ?? 'Type custom $title details...',
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              isDense: true,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -258,44 +398,57 @@ class _SessionInfoSheetContentState extends State<_SessionInfoSheetContent> {
     return _EditorSheetWrapper(
       title: 'ABOUT THE SESSIONS',
       subtitle:
-          'Tap preset chips below for instant filling or type custom details.',
+          'Tap preset chips to instantly configure your session settings.',
       children: [
-        _buildChipGroup(
-          label: 'Availability',
+        _buildSessionSectionCard(
+          icon: Icons.calendar_month_rounded,
+          title: 'Availability',
+          subtitle: 'Select available coaching days & hours',
           options: _availabilityPresets,
           controller: _availabilityCtrl,
+          showCustom: _showCustomAvailability,
+          onToggleCustom: () =>
+              setState(() => _showCustomAvailability = !_showCustomAvailability),
           isMultiSelect: false,
+          hintText: 'e.g., Mon - Sat • 6:00 AM - 8:00 PM',
         ),
-        _field('Availability', _availabilityCtrl,
-            maxLines: 2, hint: 'e.g., Mon - Sat • 6:00 AM - 8:00 PM'),
-        const SizedBox(height: 6),
-        _buildChipGroup(
-          label: 'Target Athletes',
+        _buildSessionSectionCard(
+          icon: Icons.group_rounded,
+          title: 'Target Athletes',
+          subtitle: 'Select athlete categories you mentor',
           options: _targetPresets,
           controller: _targetCtrl,
+          showCustom: _showCustomTarget,
+          onToggleCustom: () =>
+              setState(() => _showCustomTarget = !_showCustomTarget),
           isMultiSelect: true,
+          hintText: 'e.g., U-15, U-19, Senior Club Batters',
         ),
-        _field('Target Athletes', _targetCtrl,
-            maxLines: 2, hint: 'e.g., U-15, U-19, Senior Club Batters'),
-        const SizedBox(height: 6),
-        _buildChipGroup(
-          label: 'Session Formats',
+        _buildSessionSectionCard(
+          icon: Icons.video_camera_front_rounded,
+          title: 'Session Formats',
+          subtitle: 'Select offered review & coaching formats',
           options: _formatPresets,
           controller: _formatsCtrl,
+          showCustom: _showCustomFormats,
+          onToggleCustom: () =>
+              setState(() => _showCustomFormats = !_showCustomFormats),
           isMultiSelect: true,
+          hintText: 'e.g., Video Reviews, 1-on-1 Net Sessions',
         ),
-        _field('Session Formats', _formatsCtrl,
-            maxLines: 2, hint: 'e.g., Video Reviews, 1-on-1 Net Sessions'),
-        const SizedBox(height: 6),
-        _buildChipGroup(
-          label: 'Coaching Locations',
+        _buildSessionSectionCard(
+          icon: Icons.location_on_rounded,
+          title: 'Coaching Locations',
+          subtitle: 'Select physical arenas or remote coaching',
           options: _locationPresets,
           controller: _locationsCtrl,
+          showCustom: _showCustomLocations,
+          onToggleCustom: () =>
+              setState(() => _showCustomLocations = !_showCustomLocations),
           isMultiSelect: false,
+          hintText: 'e.g., Chennai Turf Arena & Online Remote',
         ),
-        _field('Coaching Locations', _locationsCtrl,
-            maxLines: 2, hint: 'e.g., Chennai Turf Arena & Online Remote'),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         HexgenButton(
           text: 'SAVE SESSION DETAILS',
           icon: Icons.check_circle_rounded,
