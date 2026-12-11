@@ -364,11 +364,6 @@ class _SessionInfoSheetContentState extends State<_SessionInfoSheetContent> {
   late final TextEditingController _formatsCtrl;
   late final TextEditingController _locationsCtrl;
 
-  bool _showCustomAvailability = false;
-  bool _showCustomTarget = false;
-  bool _showCustomFormats = false;
-  bool _showCustomLocations = false;
-
   static const _availabilityPresets = [
     'Mon - Sat • 6:00 AM - 8:00 PM',
     'Mon - Fri • 9:00 AM - 6:00 PM',
@@ -443,13 +438,6 @@ class _SessionInfoSheetContentState extends State<_SessionInfoSheetContent> {
     setState(() {
       controller.text = value;
     });
-  }
-
-  bool _matchesPresets(String current, List<String> options) {
-    if (current.isEmpty) return true;
-    final items =
-        current.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty);
-    return items.every((item) => options.contains(item));
   }
 
   Widget _buildSimpleSection({
