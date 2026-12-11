@@ -1051,6 +1051,7 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
       'rejected' => 'APPLICATION REJECTED',
       'disabled' => 'ACCOUNT DISABLED',
       'on_hold' => 'ON HOLD — ACTION REQUIRED',
+      'partially_approved' => 'PARTIALLY APPROVED — SIGN IN TO SETUP',
       _ => rawLow == 'under_review'
           ? 'UNDER ADMIN REVIEW'
           : 'PENDING ADMIN APPROVAL',
