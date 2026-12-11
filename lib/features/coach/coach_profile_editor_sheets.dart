@@ -27,7 +27,7 @@ Future<CoachProfileData?> showEditAboutCoachSheet(
     builder: (ctx) => _EditorSheetWrapper(
       title: 'EDIT COACH PROFILE & BIO',
       subtitle:
-          'Display name, specialization, philosophy, experience & bio sync to cloud when signed in.',
+          'Profile details sync to cloud when signed in with Mobile + PIN.',
       children: [
         _field('Display Name', displayNameCtrl, hint: 'e.g., Coach Kavin'),
         _field('Primary Specialization', primarySpecCtrl,

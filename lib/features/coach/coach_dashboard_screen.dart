@@ -88,6 +88,9 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
         ? widget.coachId.trim()
         : null;
     _reviewApi = widget.reviewApi ?? ReviewApi(coachId: passedUuid);
+    if (_accessToken != null && _accessToken!.isNotEmpty) {
+      _reviewApi.accessToken = _accessToken;
+    }
 
     final effectiveCoachId = widget.coachId.trim().isNotEmpty
         ? widget.coachId.trim()
@@ -115,7 +118,10 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       final storedToken = prefs.getString('coach_access_token')?.trim();
       if (storedToken != null && storedToken.isNotEmpty) {
         _accessToken = storedToken;
+        _reviewApi.accessToken = storedToken;
       }
+    } else if (_reviewApi.accessToken != _accessToken) {
+      _reviewApi.accessToken = _accessToken;
     }
 
     final targetId = _profile.coachId.trim().isNotEmpty
@@ -140,6 +146,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       } on ReviewApiException catch (e) {
         if (e.statusCode == 401) {
           _accessToken = null;
+          _reviewApi.accessToken = null;
           await prefs.remove('coach_access_token');
         }
       } catch (_) {}
@@ -190,11 +197,21 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       await CoachProfileStorage.saveForCoach(loaded);
       await prefs.setString('coach_name', loaded.effectiveName);
     }
+
+    if (_reviewApi.isConfigured &&
+        (_accessToken != null && _accessToken!.isNotEmpty) &&
+        (_reviewError != null || _reviewRequests.isEmpty)) {
+      await _loadReviewRequests();
+    }
   }
 
   Future<void> _saveUpdatedProfile(
     CoachProfileData updated, {
     bool syncToCloud = false,
+    bool syncAbout = false,
+    bool syncSessions = false,
+    bool syncFeePackages = false,
+    bool syncAwards = false,
   }) async {
     setState(() => _profile = updated);
     await CoachProfileStorage.saveForCoach(updated);
@@ -205,6 +222,9 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     String statusMessage = 'Coach profile saved.';
     Color bannerColor = const Color(0xFF10B981);
 
+    final shouldSyncAbout =
+        syncAbout || (syncToCloud && !syncSessions && !syncFeePackages && !syncAwards);
+
     if (syncToCloud) {
       final token = _accessToken?.trim().isNotEmpty == true
           ? _accessToken!.trim()
@@ -213,16 +233,28 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
         try {
           final cloudUpdated = await _reviewApi.updateMyCoachProfile(
             accessToken: token,
-            displayName: updated.effectiveName,
-            bio: updated.aboutBio,
-            specialization: updated.cloudSpecialization,
-            experienceYears: updated.experienceYears,
-            coachingPhilosophy: updated.tagline,
+            displayName: shouldSyncAbout ? updated.effectiveName : null,
+            bio: shouldSyncAbout ? updated.aboutBio : null,
+            specialization:
+                shouldSyncAbout ? updated.cloudSpecialization : null,
+            experienceYears: shouldSyncAbout ? updated.experienceYears : null,
+            coachingPhilosophy: shouldSyncAbout ? updated.tagline : null,
+            academyName: shouldSyncAbout ? updated.academyName : null,
+            specializations: shouldSyncAbout ? updated.specializations : null,
+            certifications: shouldSyncAbout ? updated.certifications : null,
+            availability: syncSessions ? updated.availability : null,
+            targetAthletes: syncSessions ? updated.targetAthletes : null,
+            sessionFormats: syncSessions ? updated.sessionFormats : null,
+            coachingLocations: syncSessions ? updated.coachingLocations : null,
+            feePackages: syncFeePackages ? updated.feePackages : null,
+            awards: syncAwards ? updated.awards : null,
           );
           if (cloudUpdated != null) {
             final merged = updated.mergeCloudSummary(
               cloudUpdated,
               preferCloud: true,
+              allowLegacyCertificationFallback:
+                  !(shouldSyncAbout && updated.certifications.isEmpty),
             );
             await CoachProfileStorage.saveForCoach(merged);
             if (mounted) {
@@ -240,6 +272,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
           bannerColor = const Color(0xFFD97706);
           if (e.statusCode == 401) {
             _accessToken = null;
+            _reviewApi.accessToken = null;
             await prefs.remove('coach_access_token');
             statusMessage =
                 'Saved locally. Session expired — sign in with Mobile + PIN to sync to cloud.';
@@ -252,7 +285,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
         }
       } else {
         statusMessage =
-            'Saved on device. Sign in with Mobile + PIN to sync public bio to cloud.';
+            'Saved on device. Sign in with Mobile + PIN to sync profile to cloud.';
       }
     }
 
@@ -291,6 +324,17 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       });
     }
     try {
+      if (_accessToken == null || _accessToken!.trim().isEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        final storedToken = prefs.getString('coach_access_token')?.trim();
+        if (storedToken != null && storedToken.isNotEmpty) {
+          _accessToken = storedToken;
+          _reviewApi.accessToken = storedToken;
+        }
+      } else {
+        _reviewApi.accessToken = _accessToken;
+      }
+
       final requests = await _reviewApi.fetchRequests();
       if (!mounted || version != _reviewLoadVersion) return;
       setState(() {
@@ -300,14 +344,18 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       });
     } catch (error) {
       if (!mounted || version != _reviewLoadVersion) return;
+      String errMsg = error.toString();
+      if (error is ReviewApiException) {
+        errMsg = error.message;
+      }
       setState(() {
         _loadingReviews = false;
-        _reviewError = error.toString();
+        _reviewError = errMsg;
       });
       if (isPostReplyRefresh) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Feedback sent, but queue refresh failed: $error'),
+            content: Text('Feedback sent, but queue refresh failed: $errMsg'),
             backgroundColor: const Color(0xFFD97706),
             behavior: SnackBarBehavior.floating,
           ),
@@ -457,6 +505,11 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     }
   }
 
+  bool get _isRestrictedProfileMode =>
+      _profile.isPartiallyApproved ||
+      _profile.accountStatus.toUpperCase().contains('PARTIAL') ||
+      _profile.accountStatus.toUpperCase().contains('SETUP');
+
   @override
   Widget build(BuildContext context) {
     final List<Widget> pages = [
@@ -465,6 +518,8 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       _buildDrillsPage(),
       _buildProfilePage(),
     ];
+
+    final effectiveTab = _isRestrictedProfileMode ? 3 : _currentIndex;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -477,7 +532,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
             children: [
               _buildTopBar(),
               Expanded(
-                child: pages[_currentIndex],
+                child: pages[effectiveTab],
               ),
               _buildNormalBottomNavBar(),
             ],
@@ -722,6 +777,12 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
             ),
           ),
 
+          // ── Admin Notice Banner (ON_HOLD / DISABLED / Request Note) ──────────
+          if (_profile.hasAdminNotice) ...[
+            _buildAdminStatusNoticeCard(),
+            const SizedBox(height: 12),
+          ],
+
           // ── 2. Live AI HUD Banner ────────────────────────────────────────────
           _buildCoachLiveHudBanner(pendingRequests),
           const SizedBox(height: 12),
@@ -831,12 +892,51 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    TextButton.icon(
-                      onPressed:
-                          _loadingReviews ? null : () => _loadReviewRequests(),
-                      icon: const Icon(Icons.refresh_rounded, size: 15),
-                      label: const Text('RETRY',
-                          style: TextStyle(fontWeight: FontWeight.w800)),
+                    Row(
+                      children: [
+                        TextButton.icon(
+                          onPressed: _loadingReviews
+                              ? null
+                              : () => _loadReviewRequests(),
+                          icon: const Icon(Icons.refresh_rounded, size: 15),
+                          label: const Text('RETRY',
+                              style: TextStyle(fontWeight: FontWeight.w800)),
+                        ),
+                        if (_reviewError!.toLowerCase().contains('auth') ||
+                            _reviewError!.toLowerCase().contains('token') ||
+                            _reviewError!.toLowerCase().contains('login') ||
+                            _reviewError!.contains('401')) ...[
+                          const SizedBox(width: 8),
+                          ElevatedButton.icon(
+                            onPressed: () {
+                              Navigator.of(context).pushAndRemoveUntil(
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      const CoachLoginScreen(showLoggedOutBanner: false),
+                                ),
+                                (route) => false,
+                              );
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppTheme.electricBlue,
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                            ),
+                            icon: const Icon(Icons.login_rounded, size: 14),
+                            label: const Text(
+                              'LOG IN AGAIN',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ],
                 ),
@@ -2579,6 +2679,49 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     );
   }
 
+  Widget _buildPartiallyApprovedBanner() {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFFDE68A)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: const [
+          Row(
+            children: [
+              Icon(Icons.hourglass_top_rounded, size: 18, color: Color(0xFFD97706)),
+              SizedBox(width: 8),
+              Text(
+                'ACCOUNT PARTIALLY APPROVED',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 0.4,
+                  color: Color(0xFF92400E),
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: 6),
+          Text(
+            'Your account is partially approved by Admin. Please complete your Coaching Profile (Bio, Philosophy, Availability & Fee Packages) below to request full activation of your Live Review Queue & Athlete Squads.',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF78350F),
+              height: 1.35,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ═══════════════════════════════════════════════════════════════════════════
   // PAGE 3: COACH PROFILE & CREDENTIALS (Cloud Synced + Coach Editable)
   // ═══════════════════════════════════════════════════════════════════════════
@@ -2605,6 +2748,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
         ),
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
         children: [
+          if (_isRestrictedProfileMode) _buildPartiallyApprovedBanner(),
           // ── 1. Header Hero Card (Real Cloud + Coach-Edited Fields) ─────────
           Container(
             decoration: BoxDecoration(
@@ -2871,6 +3015,11 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
           ),
           const SizedBox(height: 14),
 
+          if (_profile.hasAdminNotice) ...[
+            _buildAdminStatusNoticeCard(),
+            const SizedBox(height: 14),
+          ],
+
           // ── 2. About Coach (Editable) ──────────────────────────────────────
           HexgenCard(
             padding: const EdgeInsets.all(16),
@@ -2972,7 +3121,11 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                       onPressed: () async {
                         final updated = await showEditSessionInfoSheet(context, _profile);
                         if (updated != null) {
-                          await _saveUpdatedProfile(updated);
+                          await _saveUpdatedProfile(
+                            updated,
+                            syncToCloud: true,
+                            syncSessions: true,
+                          );
                         }
                       },
                       style: TextButton.styleFrom(
@@ -3048,7 +3201,11 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                       onPressed: () async {
                         final updated = await showEditFeePackageSheet(context, _profile);
                         if (updated != null) {
-                          await _saveUpdatedProfile(updated);
+                          await _saveUpdatedProfile(
+                            updated,
+                            syncToCloud: true,
+                            syncFeePackages: true,
+                          );
                         }
                       },
                       style: TextButton.styleFrom(
@@ -3085,7 +3242,11 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                             editIndex: idx,
                           );
                           if (updated != null) {
-                            await _saveUpdatedProfile(updated);
+                            await _saveUpdatedProfile(
+                              updated,
+                              syncToCloud: true,
+                              syncFeePackages: true,
+                            );
                           }
                         },
                         child: _buildPackageCard(
@@ -3127,7 +3288,11 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                       onPressed: () async {
                         final updated = await showEditAwardsSheet(context, _profile);
                         if (updated != null) {
-                          await _saveUpdatedProfile(updated);
+                          await _saveUpdatedProfile(
+                            updated,
+                            syncToCloud: true,
+                            syncAwards: true,
+                          );
                         }
                       },
                       style: TextButton.styleFrom(
@@ -3153,13 +3318,21 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
               ],
             ),
           ),
+          const SizedBox(height: 14),
+
+          // ── 6. Retainer Pass & Subscription Quota ──────────────────────────
+          _buildRetainerSubscriptionCard(),
+          const SizedBox(height: 14),
+
+          // ── 7. Assigned Franchise Arenas ───────────────────────────────────
+          _buildAssignedArenasCard(),
           const SizedBox(height: 10),
 
           Text(
             _accessToken != null && _accessToken!.isNotEmpty
-                ? 'Signed in with Coach JWT • Public bio syncs to cloud; sessions, fees & awards save on this device.'
+                ? 'Signed in with Coach JWT • Profile, sessions, fees & awards sync to cloud.'
                 : (_profile.isCloudSynced
-                    ? 'Cloud identity synced • Sign in with Mobile + PIN to sync public bio edits to cloud.'
+                    ? 'Cloud identity synced • Sign in with Mobile + PIN to sync profile edits to cloud.'
                     : 'Profile details are saved on this device for this coach ID.'),
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 10.5, color: AppTheme.slateBlue),
@@ -3200,6 +3373,382 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAdminStatusNoticeCard() {
+    final status = _profile.accountStatus.trim().toUpperCase();
+    final isDisabled = status == 'DISABLED';
+    final isRejected = status == 'REJECTED';
+    final isOnHold = status == 'ON_HOLD';
+    final isPending = status == 'PENDING_VERIFICATION';
+    final isRed = isDisabled || isRejected;
+
+    final Color bg = isRed
+        ? const Color(0xFFFEF2F2)
+        : (isOnHold ? const Color(0xFFFFFBEB) : AppTheme.iceBlue);
+    final Color border = isRed
+        ? const Color(0xFFFECACA)
+        : (isOnHold ? const Color(0xFFFDE68A) : AppTheme.lightBlue);
+    final Color accent = isRed
+        ? const Color(0xFFDC2626)
+        : (isOnHold ? const Color(0xFFD97706) : AppTheme.electricBlue);
+    final String statusLabel = isDisabled
+        ? 'ACCOUNT DISABLED'
+        : isRejected
+            ? 'APPLICATION REJECTED'
+            : isOnHold
+                ? 'ON HOLD — ACTION REQUIRED'
+                : (isPending ? 'PENDING VERIFICATION' : 'ADMIN NOTICE');
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: border, width: 1.2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Icon(
+                isDisabled
+                    ? Icons.block_rounded
+                    : (isRejected
+                        ? Icons.cancel_rounded
+                        : (isOnHold
+                            ? Icons.pause_circle_filled_rounded
+                            : Icons.info_outline_rounded)),
+                size: 18,
+                color: accent,
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: border),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.4,
+                    color: accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_profile.missingInfoNote != null &&
+              _profile.missingInfoNote!.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Admin Request: ${_profile.missingInfoNote!.trim()}',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: AppTheme.navyBlue,
+                height: 1.35,
+              ),
+            ),
+          ],
+          if (_profile.rejectionReason != null &&
+              _profile.rejectionReason!.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Reason: ${_profile.rejectionReason!.trim()}',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF991B1B),
+                height: 1.35,
+              ),
+            ),
+            if (_profile.rejectedBy != null &&
+                _profile.rejectedBy!.trim().isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                'Reviewed by ${_profile.rejectedBy!.trim()}',
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.slateBlue,
+                ),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRetainerSubscriptionCard() {
+    final hasInfo = _profile.hasSubscriptionInfo;
+    final subStatus = _profile.subscriptionStatus.trim().toUpperCase();
+    final Color statusBg;
+    final Color statusFg;
+    final Color statusBorder;
+
+    if (subStatus == 'ACTIVE') {
+      statusBg = const Color(0xFFECFDF5);
+      statusFg = const Color(0xFF047857);
+      statusBorder = const Color(0xFFA7F3D0);
+    } else if (subStatus.contains('EXPIRING')) {
+      statusBg = const Color(0xFFFFFBEB);
+      statusFg = const Color(0xFFB45309);
+      statusBorder = const Color(0xFFFDE68A);
+    } else if (subStatus == 'EXPIRED') {
+      statusBg = const Color(0xFFFEF2F2);
+      statusFg = const Color(0xFFB91C1C);
+      statusBorder = const Color(0xFFFECACA);
+    } else {
+      statusBg = AppTheme.iceBlue;
+      statusFg = AppTheme.electricBlue;
+      statusBorder = AppTheme.lightBlue;
+    }
+
+    return HexgenCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.workspace_premium_rounded,
+                  color: AppTheme.electricBlue, size: 18),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Retainer Pass & Quota',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.navyBlue,
+                  ),
+                ),
+              ),
+              if (subStatus.isNotEmpty)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: statusBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: statusBorder),
+                  ),
+                  child: Text(
+                    subStatus,
+                    style: TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.4,
+                      color: statusFg,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (!hasInfo)
+            const Text(
+              'Retainer plan, expiry, and remaining review quota from HexGen Admin will appear here once synced.',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: AppTheme.slateBlue,
+                height: 1.35,
+              ),
+            )
+          else ...[
+            if (_profile.subscriptionPlan.trim().isNotEmpty)
+              Text(
+                _profile.subscriptionPlan.trim(),
+                style: const TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.navyBlue,
+                ),
+              ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (_profile.sessionsRemaining != null)
+                  _subMetricChip(
+                    icon: Icons.bolt_rounded,
+                    label: '${_profile.sessionsRemaining} Reviews Left',
+                    accent: const Color(0xFF047857),
+                    bg: const Color(0xFFECFDF5),
+                  ),
+                if (_profile.subscriptionExpiresOn.trim().isNotEmpty)
+                  _subMetricChip(
+                    icon: Icons.event_available_rounded,
+                    label: 'Valid till ${_profile.subscriptionExpiresOn.trim()}',
+                    accent: AppTheme.navyBlue,
+                    bg: const Color(0xFFF8FAFC),
+                  ),
+                if (_profile.subscriptionPrice != null &&
+                    _profile.subscriptionPrice! > 0)
+                  _subMetricChip(
+                    icon: Icons.currency_rupee_rounded,
+                    label: '₹${_profile.subscriptionPrice} / Plan',
+                    accent: AppTheme.electricBlue,
+                    bg: AppTheme.iceBlue,
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _subMetricChip({
+    required IconData icon,
+    required String label,
+    required Color accent,
+    required Color bg,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.2)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13.5, color: accent),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: accent,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAssignedArenasCard() {
+    final labels = _profile.effectiveAssignedArenaLabels;
+    return HexgenCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.stadium_rounded,
+                  color: AppTheme.electricBlue, size: 18),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Assigned Franchise Arenas',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.navyBlue,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (labels.isEmpty)
+            const Text(
+              'No franchise arenas assigned yet by HexGen Admin.',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: AppTheme.slateBlue,
+                height: 1.35,
+              ),
+            )
+          else if (_profile.assignedFranchises.isNotEmpty)
+            Column(
+              children: _profile.assignedFranchises.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final f = entry.value;
+                return Padding(
+                  padding: EdgeInsets.only(
+                    bottom: idx == _profile.assignedFranchises.length - 1 ? 0 : 8,
+                  ),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppTheme.cardBorderColor),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.location_on_rounded,
+                            size: 16, color: AppTheme.electricBlue),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                f.name.isNotEmpty ? f.name : f.id,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.navyBlue,
+                                ),
+                              ),
+                              if (f.address.isNotEmpty || f.city.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    f.address.isNotEmpty ? f.address : f.city,
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      color: AppTheme.slateBlue,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            )
+          else
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: labels
+                  .map(
+                    (id) => HexgenBadge(
+                      label: 'ARENA $id',
+                      icon: Icons.location_on_rounded,
+                      variant: HexgenBadgeVariant.primary,
+                      fontSize: 9.5,
+                    ),
+                  )
+                  .toList(),
+            ),
         ],
       ),
     );
@@ -3408,20 +3957,38 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     required IconData icon,
     required IconData activeIcon,
   }) {
-    final isSelected = _currentIndex == index;
+    final isRestricted = _isRestrictedProfileMode && index != 3;
+    final effectiveTab = _isRestrictedProfileMode ? 3 : _currentIndex;
+    final isSelected = effectiveTab == index;
 
     return Expanded(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => setState(() => _currentIndex = index),
+        onTap: isRestricted
+            ? () {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Account Partially Approved — Please complete your Coaching Profile below to unlock this tab.',
+                    ),
+                    backgroundColor: Color(0xFFD97706),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              }
+            : () => setState(() => _currentIndex = index),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
-              isSelected ? activeIcon : icon,
+              isRestricted
+                  ? Icons.lock_outline_rounded
+                  : (isSelected ? activeIcon : icon),
               size: 24,
-              color: isSelected ? AppTheme.electricBlue : AppTheme.slateBlue,
+              color: isRestricted
+                  ? AppTheme.slateBlue.withValues(alpha: 0.45)
+                  : (isSelected ? AppTheme.electricBlue : AppTheme.slateBlue),
             ),
             const SizedBox(height: 3),
             Text(
@@ -3429,7 +3996,9 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color: isSelected ? AppTheme.electricBlue : AppTheme.slateBlue,
+                color: isRestricted
+                    ? AppTheme.slateBlue.withValues(alpha: 0.45)
+                    : (isSelected ? AppTheme.electricBlue : AppTheme.slateBlue),
                 letterSpacing: 0.1,
                 fontFamily: 'Roboto',
               ),

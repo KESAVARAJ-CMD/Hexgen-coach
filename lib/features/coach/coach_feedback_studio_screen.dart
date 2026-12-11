@@ -194,9 +194,17 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   // Reference Pro Image (Real Device Gallery / Camera / Template)
   bool _hasReferenceImage = true;
   Uint8List? _pickedReferenceBytes;
+  String _referenceImageContentType = 'image/jpeg';
   String _referenceImageUrl =
       'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800&auto=format&fit=crop&q=80';
   String _referenceImageLabel = 'PRO TEMPLATE: HIGH-ELBOW FINISH';
+
+  String _detectImageContentType(String filename) {
+    final lower = filename.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  }
 
   // Pick real image from device gallery or camera
   Future<void> _pickImage(ImageSource source) async {
@@ -212,6 +220,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
         setState(() {
           _hasReferenceImage = true;
           _pickedReferenceBytes = bytes;
+          _referenceImageContentType = _detectImageContentType(file.name);
           _referenceImageLabel = source == ImageSource.camera
               ? 'CAMERA PHOTO: ${file.name}'
               : 'DEVICE GALLERY: ${file.name}';
@@ -526,15 +535,22 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
     }
   }
 
-  Future<void> _togglePlayback() async {
+  Future<void> _togglePlayback({String? remoteAudioUrl}) async {
     final player = _audioPlayer;
-    if (_recordedAudioPath == null || player == null) return;
+    if (player == null) return;
+    final hasLocal = _recordedAudioPath != null;
+    final hasRemote = remoteAudioUrl != null && remoteAudioUrl.trim().isNotEmpty;
+    if (!hasLocal && !hasRemote) return;
     try {
       if (_isPlayingMemo) {
         await player.pause();
         setState(() => _isPlayingMemo = false);
       } else {
-        await player.play(DeviceFileSource(_recordedAudioPath!));
+        if (hasRemote && !hasLocal) {
+          await player.play(UrlSource(remoteAudioUrl.trim()));
+        } else {
+          await player.play(DeviceFileSource(_recordedAudioPath!));
+        }
         setState(() => _isPlayingMemo = true);
       }
     } catch (e) {
@@ -638,12 +654,82 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
 
       setState(() => _isSubmitting = true);
       try {
-        await widget.reviewApi!.reply(
-          widget.liveRequest!.id,
+        final api = widget.reviewApi!;
+        final requestId = widget.liveRequest!.id;
+
+        String? audioPath;
+        int? audioDurationSeconds;
+        String? snapFramePath;
+        String? referenceImagePath;
+
+        final uploadFutures = <Future<void>>[];
+
+        if (_hasRecordedMemo && _recordedAudioPath != null) {
+          final audioFile = File(_recordedAudioPath!);
+          if (await audioFile.exists()) {
+            final audioBytes = await audioFile.readAsBytes();
+            if (audioBytes.isNotEmpty) {
+              audioDurationSeconds = _memoLength > 0
+                  ? _memoLength
+                  : (_recordingSeconds > 0 ? _recordingSeconds : 1);
+              uploadFutures.add(
+                api
+                    .uploadReviewMedia(
+                      requestId,
+                      mediaType: 'audio',
+                      contentType: 'audio/mp4',
+                      bytes: audioBytes,
+                    )
+                    .then((key) => audioPath = key),
+              );
+            }
+          }
+        }
+
+        if (_hasSnappedFrame &&
+            _snappedBytes != null &&
+            _snappedBytes!.isNotEmpty) {
+          uploadFutures.add(
+            api
+                .uploadReviewMedia(
+                  requestId,
+                  mediaType: 'snap_frame',
+                  contentType: 'image/png',
+                  bytes: _snappedBytes!,
+                )
+                .then((key) => snapFramePath = key),
+          );
+        }
+
+        if (_hasReferenceImage &&
+            _pickedReferenceBytes != null &&
+            _pickedReferenceBytes!.isNotEmpty) {
+          uploadFutures.add(
+            api
+                .uploadReviewMedia(
+                  requestId,
+                  mediaType: 'reference_image',
+                  contentType: _referenceImageContentType,
+                  bytes: _pickedReferenceBytes!,
+                )
+                .then((key) => referenceImagePath = key),
+          );
+        }
+
+        if (uploadFutures.isNotEmpty) {
+          await Future.wait(uploadFutures);
+        }
+
+        await api.reply(
+          requestId,
           strength: _clampText(_strengthCtrl.text.trim(), 5000),
           focus: focus,
           notes: _buildLiveNotesPayload(),
           drill: _buildDrillPayload(),
+          audioPath: audioPath,
+          audioDurationSeconds: audioDurationSeconds,
+          snapFramePath: snapFramePath,
+          referenceImagePath: referenceImagePath,
         );
         if (!mounted) return;
         Navigator.pop(context, true);
@@ -1185,6 +1271,151 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
             const Color(0xFFDC2626),
             const Color(0xFFFEF2F2),
           ),
+          if (req.hasAudio) ...[
+            const SizedBox(height: 4),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDF4),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF86EFAC)),
+              ),
+              child: Row(
+                children: [
+                  GestureDetector(
+                    onTap: () => _togglePlayback(remoteAudioUrl: req.audioUrl),
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Color(0xFF059669),
+                      ),
+                      child: Icon(
+                        _isPlayingMemo
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        color: Colors.white,
+                        size: 24,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'COACH VOICE MEMO',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w900,
+                            color: Color(0xFF059669),
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _isPlayingMemo
+                              ? 'Playing... ${_formatDuration(_memoPlayPosition)}'
+                              : 'Tap play to listen (${_formatDuration(Duration(seconds: req.audioDurationSeconds ?? 0))})',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.navyBlue,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (req.hasSnapFrame || req.hasReferenceImage) ...[
+            const SizedBox(height: 12),
+            const Text(
+              'ATTACHED VISUAL EVIDENCE',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w900,
+                color: AppTheme.navyBlue,
+                letterSpacing: 0.6,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                if (req.hasSnapFrame)
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'SNAPPED FRAME',
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF059669),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.network(
+                            req.snapFrameUrl!,
+                            height: 130,
+                            width: double.infinity,
+                            fit: BoxFit.cover,
+                            errorBuilder: (c, e, s) => Container(
+                              height: 130,
+                              color: AppTheme.iceBlue,
+                              alignment: Alignment.center,
+                              child: const Icon(Icons.broken_image_outlined),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (req.hasSnapFrame && req.hasReferenceImage)
+                  const SizedBox(width: 10),
+                if (req.hasReferenceImage)
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'PRO REFERENCE',
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.electricBlue,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.network(
+                            req.referenceImageUrl!,
+                            height: 130,
+                            width: double.infinity,
+                            fit: BoxFit.cover,
+                            errorBuilder: (c, e, s) => Container(
+                              height: 130,
+                              color: AppTheme.iceBlue,
+                              alignment: Alignment.center,
+                              child: const Icon(Icons.broken_image_outlined),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -2119,7 +2350,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
           const SizedBox(height: 2),
           Text(
             _isLiveMode
-                ? 'Local preview — current backend review API stores text report fields only.'
+                ? 'Snapped replay frames & pro reference photos upload and sync to the player report.'
                 : 'Compare the snapped replay frame against pro model reference from device.',
             style: const TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
           ),
@@ -2664,7 +2895,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
           const SizedBox(height: 4),
           Text(
             _isLiveMode
-                ? 'Local preview — audio upload is not yet supported by the review API.'
+                ? 'Record verbal feedback directly via your microphone — synced to the player report.'
                 : 'Record verbal feedback directly via your microphone & listen back',
             style: const TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w600),
           ),

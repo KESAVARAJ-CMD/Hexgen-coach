@@ -26,46 +26,37 @@ class CoachLoginScreen extends StatefulWidget {
 class _CoachLoginScreenState extends State<CoachLoginScreen> {
   final _signInFormKey = GlobalKey<FormState>();
   final _signUpFormKey = GlobalKey<FormState>();
-  final _uuidFormKey = GlobalKey<FormState>();
 
-  // Sign In controllers (Mobile Number + 4-digit PIN)
+  // Sign In controllers (Mobile Number + 4-digit PIN default 1234)
   final _phoneController = TextEditingController();
-  final _pinController = TextEditingController();
+  final _pinController = TextEditingController(text: '1234');
 
-  // Optional Approved Coach UUID quick access controllers
-  final _coachIdController = TextEditingController();
-  final _coachNameController = TextEditingController();
-
-  // Sign Up controllers (strict CoachApplicationCreate fields)
+  // Phase 1 Sign Up controllers (Essential initial details)
   final _suFullNameCtrl = TextEditingController();
   final _suEmailCtrl = TextEditingController();
   final _suMobileCtrl = TextEditingController();
-  final _suPinCtrl = TextEditingController();
-  final _suConfirmPinCtrl = TextEditingController();
+  final _suAddressCtrl = TextEditingController();
+  final _suSpecializationCtrl = TextEditingController();
+  final _suExperienceCtrl = TextEditingController();
+  final _suAcademyCtrl = TextEditingController();
+  final _suCertificationsCtrl = TextEditingController();
 
   late final ReviewApi _reviewApi;
   late final bool _ownsReviewApi;
 
   bool _isSignUp = false;
-  bool _showUuidFallback = false;
   bool _obscurePin = true;
-  bool _obscureSignUpPin = true;
   bool _isSubmitting = false;
   bool _checkingApproval = false;
   String? _authError;
   String? _approvedNotice;
+  CoachAuthResult? _blockedAuthStatus;
 
   // Kept strictly in memory for seamless auto-login right after approval
-  // during the current session (never persisted to disk).
   String? _inMemorySignupPin;
   String? _inMemorySignupPhone;
 
   PendingCoachApplication? _pendingApplication;
-
-  List<ApprovedCoachSummary> _cloudCoaches = [];
-  ApprovedCoachSummary? _selectedCloudCoach;
-  bool _loadingCloudCoaches = false;
-  String? _cloudError;
 
   @override
   void initState() {
@@ -73,7 +64,6 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
     _ownsReviewApi = widget.reviewApi == null;
     _reviewApi = widget.reviewApi ?? ReviewApi();
     _restoreSavedState();
-    _fetchCloudCoaches();
 
     if (widget.showLoggedOutBanner) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -95,89 +85,18 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
     if (!mounted) return;
 
     final savedPhone = prefs.getString('coach_phone') ?? prefs.getString('coach_identifier');
-    final savedId = prefs.getString('coach_id');
-    final savedName = prefs.getString('coach_name');
 
-    if (savedPhone != null && savedPhone.trim().isNotEmpty) {
+    if (_phoneController.text.trim().isEmpty &&
+        savedPhone != null &&
+        savedPhone.trim().isNotEmpty) {
       _phoneController.text = savedPhone.trim();
     }
-    if (savedId != null && savedId.trim().isNotEmpty) {
-      _coachIdController.text = savedId.trim();
-    } else {
-      const envUuid =
-          String.fromEnvironment('REVIEW_COACH_UUID', defaultValue: '');
-      if (envUuid.trim().isNotEmpty) {
-        _coachIdController.text = envUuid.trim();
-      }
-    }
-    if (savedName != null && savedName.trim().isNotEmpty) {
-      _coachNameController.text = savedName.trim();
+    if (_pinController.text.trim().isEmpty) {
+      _pinController.text = '1234';
     }
 
     setState(() {
       _pendingApplication = pending;
-    });
-    _syncSelectedCloudCoach();
-  }
-
-  Future<void> _fetchCloudCoaches() async {
-    setState(() {
-      _loadingCloudCoaches = true;
-      _cloudError = null;
-    });
-    try {
-      final coaches = await _reviewApi.fetchApprovedCoaches(limit: 50);
-      if (!mounted) return;
-      setState(() {
-        _cloudCoaches = coaches;
-        _loadingCloudCoaches = false;
-      });
-      _syncSelectedCloudCoach();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loadingCloudCoaches = false;
-        _cloudError = e.toString();
-      });
-    }
-  }
-
-  void _syncSelectedCloudCoach() {
-    if (_cloudCoaches.isEmpty) return;
-    final currentId = _coachIdController.text.trim();
-    ApprovedCoachSummary? match;
-    if (currentId.isNotEmpty) {
-      for (final coach in _cloudCoaches) {
-        if (coach.id == currentId || coach.coachCode == currentId) {
-          match = coach;
-          break;
-        }
-      }
-      if (match == null) {
-        setState(() => _selectedCloudCoach = null);
-        return;
-      }
-    } else {
-      match = _cloudCoaches.first;
-    }
-    _applyCloudCoach(
-      match,
-      overwriteExistingName: _coachNameController.text.trim().isEmpty ||
-          _coachNameController.text.trim() == 'Coach',
-    );
-  }
-
-  void _applyCloudCoach(
-    ApprovedCoachSummary coach, {
-    bool overwriteExistingName = true,
-  }) {
-    setState(() {
-      _selectedCloudCoach = coach;
-      _coachIdController.text = coach.id;
-      if (overwriteExistingName) {
-        final display = (coach.displayName ?? '').trim();
-        _coachNameController.text = display.isNotEmpty ? display : coach.name;
-      }
     });
   }
 
@@ -188,13 +107,14 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
     }
     _phoneController.dispose();
     _pinController.dispose();
-    _coachIdController.dispose();
-    _coachNameController.dispose();
     _suFullNameCtrl.dispose();
     _suEmailCtrl.dispose();
     _suMobileCtrl.dispose();
-    _suPinCtrl.dispose();
-    _suConfirmPinCtrl.dispose();
+    _suAddressCtrl.dispose();
+    _suSpecializationCtrl.dispose();
+    _suExperienceCtrl.dispose();
+    _suAcademyCtrl.dispose();
+    _suCertificationsCtrl.dispose();
     super.dispose();
   }
 
@@ -206,6 +126,7 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
       _isSubmitting = true;
       _authError = null;
       _approvedNotice = null;
+      _blockedAuthStatus = null;
     });
 
     final phone = _phoneController.text.trim();
@@ -223,8 +144,37 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
         return;
       }
 
+      if (result.applicationId != null && result.applicationId!.isNotEmpty) {
+        final pending = PendingCoachApplication(
+          fullName: result.coach?.displayName ??
+              result.coach?.name ??
+              'Coach',
+          email: result.coach?.email ?? '',
+          mobileNumber: phone,
+          applicationId: result.applicationId!,
+          status:
+              result.rawStatus.isNotEmpty ? result.rawStatus : result.status,
+          message: result.message,
+          submittedAtIso: result.submittedAt ?? '',
+          updatedAtIso: result.updatedAt ?? '',
+          missingInfoNote: result.missingInfoNote,
+          rejectionReason: result.rejectionReason,
+          rejectedBy: result.rejectedBy,
+          assignedFranchiseIds: result.assignedFranchiseIds,
+          assignedFranchises: result.assignedFranchises,
+        );
+        await CoachProfileStorage.savePendingApplication(pending);
+        if (!mounted) return;
+        setState(() {
+          _isSubmitting = false;
+          _pendingApplication = pending;
+        });
+        return;
+      }
+
       setState(() {
         _isSubmitting = false;
+        _blockedAuthStatus = result;
         _authError = result.message.isNotEmpty
             ? result.message
             : 'Invalid credentials or coach account not approved yet.';
@@ -233,9 +183,33 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
       if (!mounted) return;
       setState(() {
         _isSubmitting = false;
+        _blockedAuthStatus = null;
         _authError = e.toString();
       });
     }
+  }
+
+  List<String> _splitCommaList(String raw) {
+    return raw
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+  }
+
+  CoachProfileData _buildSignUpDraftProfile() {
+    final parsedExp = int.tryParse(_suExperienceCtrl.text.trim());
+    return CoachProfileData(
+      coachId: '',
+      name: _suFullNameCtrl.text.trim(),
+      displayName: _suFullNameCtrl.text.trim(),
+      academyName: _suAcademyCtrl.text.trim(),
+      experienceYears: parsedExp?.clamp(0, 100),
+      cloudSpecialization: _suSpecializationCtrl.text.trim(),
+      certifications: _splitCommaList(_suCertificationsCtrl.text),
+      address: _suAddressCtrl.text.trim(),
+    );
   }
 
   Future<void> _submitSignUp() async {
@@ -248,11 +222,26 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
       _approvedNotice = null;
     });
 
+    final draftProfile = _buildSignUpDraftProfile();
     final payload = CoachSignupPayload(
       fullName: _suFullNameCtrl.text.trim(),
       email: _suEmailCtrl.text.trim(),
       mobileNumber: _suMobileCtrl.text.trim(),
-      pin: _suPinCtrl.text.trim(),
+      pin: '1234',
+      displayName: draftProfile.displayName.trim().isNotEmpty
+          ? draftProfile.displayName.trim()
+          : null,
+      address: _suAddressCtrl.text.trim().isNotEmpty
+          ? _suAddressCtrl.text.trim()
+          : null,
+      experienceYears: draftProfile.experienceYears,
+      specialization: draftProfile.cloudSpecialization.trim().isNotEmpty
+          ? draftProfile.cloudSpecialization.trim()
+          : null,
+      academyName: draftProfile.academyName.trim().isNotEmpty
+          ? draftProfile.academyName.trim()
+          : null,
+      certifications: draftProfile.certifications,
     );
 
     try {
@@ -261,6 +250,17 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
 
       _inMemorySignupPin = payload.pin;
       _inMemorySignupPhone = payload.mobileNumber;
+
+      if (draftProfile.hasDraftProfileContent) {
+        await CoachProfileStorage.saveSignupDraftForPhone(
+          payload.mobileNumber,
+          draftProfile,
+        );
+      } else {
+        await CoachProfileStorage.clearSignupDraftForPhone(
+          payload.mobileNumber,
+        );
+      }
 
       if (result.hasAuthenticatedSession) {
         await _completeAuthenticatedLogin(
@@ -283,6 +283,11 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
             : 'Application sent to Admin Panel for approval.',
         submittedAtIso: result.submittedAt ?? DateTime.now().toIso8601String(),
         updatedAtIso: result.updatedAt ?? '',
+        missingInfoNote: result.missingInfoNote,
+        rejectionReason: result.rejectionReason,
+        rejectedBy: result.rejectedBy,
+        assignedFranchiseIds: result.assignedFranchiseIds,
+        assignedFranchises: result.assignedFranchises,
       );
       await CoachProfileStorage.savePendingApplication(pending);
       final prefs = await SharedPreferences.getInstance();
@@ -381,6 +386,15 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
         message: result.message.isNotEmpty ? result.message : pending.message,
         submittedAtIso: result.submittedAt ?? pending.submittedAtIso,
         updatedAtIso: result.updatedAt ?? pending.updatedAtIso,
+        missingInfoNote: result.missingInfoNote ?? pending.missingInfoNote,
+        rejectionReason: result.rejectionReason ?? pending.rejectionReason,
+        rejectedBy: result.rejectedBy ?? pending.rejectedBy,
+        assignedFranchiseIds: result.assignedFranchiseIds.isNotEmpty
+            ? result.assignedFranchiseIds
+            : pending.assignedFranchiseIds,
+        assignedFranchises: result.assignedFranchises.isNotEmpty
+            ? result.assignedFranchises
+            : pending.assignedFranchises,
       );
       await CoachProfileStorage.savePendingApplication(updated);
       if (!mounted) return;
@@ -389,21 +403,32 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
         _checkingApproval = false;
       });
 
-      final statusText = switch (result.rawStatus) {
-        'under_review' => 'Application is currently under Admin review.',
-        'needs_documents' => 'Admin requested additional documents.',
-        'rejected' || 'withdrawn' => 'Application was not approved.',
-        _ => 'Still waiting for Admin Panel approval.',
-      };
+      final statusText = result.isOnHold
+          ? (result.missingInfoNote != null &&
+                  result.missingInfoNote!.trim().isNotEmpty
+              ? 'Account On Hold: ${result.missingInfoNote}'
+              : 'Account is on hold — Admin requested additional info.')
+          : result.isDisabled
+              ? 'Account has been disabled by Admin.'
+              : result.isRejected
+                  ? (result.rejectionReason != null &&
+                          result.rejectionReason!.trim().isNotEmpty
+                      ? 'Application Rejected: ${result.rejectionReason}'
+                      : 'Application was not approved.')
+                  : (result.rawStatus == 'under_review'
+                      ? 'Application is currently under Admin review.'
+                      : 'Still waiting for Admin Panel approval.');
 
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
             content: Text(statusText),
-            backgroundColor: result.isRejected
+            backgroundColor: (result.isRejected || result.isDisabled)
                 ? const Color(0xFFEF4444)
-                : AppTheme.electricBlue,
+                : (result.isOnHold
+                    ? const Color(0xFFD97706)
+                    : AppTheme.electricBlue),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -485,7 +510,76 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
     if (resolvedEmail.isNotEmpty && profile.email.trim().isEmpty) {
       profile = profile.copyWith(email: resolvedEmail);
     }
+
+    final draftLookupPhone = resolvedPhone.isNotEmpty
+        ? resolvedPhone
+        : (phoneFallback.trim().isNotEmpty
+            ? phoneFallback.trim()
+            : (signupPayload?.mobileNumber.trim() ?? ''));
+    final signupDraft = draftLookupPhone.isNotEmpty
+        ? await CoachProfileStorage.loadSignupDraftForPhone(draftLookupPhone)
+        : null;
+    if (signupDraft != null && signupDraft.hasDraftProfileContent) {
+      profile = profile.mergeSignupDraft(signupDraft);
+      if (token.isNotEmpty) {
+        try {
+          final synced = await _reviewApi.updateMyCoachProfile(
+            accessToken: token,
+            displayName: signupDraft.displayName.trim().isNotEmpty
+                ? signupDraft.displayName.trim()
+                : null,
+            bio: signupDraft.aboutBio.trim().isNotEmpty
+                ? signupDraft.aboutBio.trim()
+                : null,
+            specialization: signupDraft.cloudSpecialization.trim().isNotEmpty
+                ? signupDraft.cloudSpecialization.trim()
+                : null,
+            experienceYears: signupDraft.experienceYears,
+            coachingPhilosophy: signupDraft.tagline.trim().isNotEmpty
+                ? signupDraft.tagline.trim()
+                : null,
+            academyName: signupDraft.academyName.trim().isNotEmpty
+                ? signupDraft.academyName.trim()
+                : null,
+            specializations: signupDraft.specializations.isNotEmpty
+                ? signupDraft.specializations
+                : null,
+            certifications: signupDraft.certifications.isNotEmpty
+                ? signupDraft.certifications
+                : null,
+            availability: signupDraft.availability.trim().isNotEmpty
+                ? signupDraft.availability.trim()
+                : null,
+            targetAthletes: signupDraft.targetAthletes.trim().isNotEmpty
+                ? signupDraft.targetAthletes.trim()
+                : null,
+            sessionFormats: signupDraft.sessionFormats.trim().isNotEmpty
+                ? signupDraft.sessionFormats.trim()
+                : null,
+            coachingLocations: signupDraft.coachingLocations.trim().isNotEmpty
+                ? signupDraft.coachingLocations.trim()
+                : null,
+            feePackages: signupDraft.feePackages.isNotEmpty
+                ? signupDraft.feePackages
+                : null,
+            awards: signupDraft.awards.isNotEmpty ? signupDraft.awards : null,
+          );
+          if (synced != null) {
+            summary = synced;
+            profile = profile.mergeCloudSummary(synced, preferCloud: true);
+          }
+          await CoachProfileStorage.clearSignupDraftForPhone(draftLookupPhone);
+        } catch (_) {
+          // Keep draft in local profile so coach still sees and can re-sync it.
+        }
+      }
+    }
+
     await CoachProfileStorage.saveForCoach(profile);
+    await prefs.setString('coach_name', profile.effectiveName);
+    if (profile.academyName.trim().isNotEmpty) {
+      await prefs.setString('coach_academy', profile.academyName.trim());
+    }
     await CoachProfileStorage.clearPendingApplication();
     _inMemorySignupPin = null;
     _inMemorySignupPhone = null;
@@ -513,61 +607,34 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
     );
   }
 
-  Future<void> _signInWithCloudUuid() async {
-    if (_isSubmitting) return;
-    if (!(_uuidFormKey.currentState?.validate() ?? false)) return;
-
-    setState(() => _isSubmitting = true);
-
-    final coachId = _coachIdController.text.trim();
-    final coachName = _coachNameController.text.trim();
-
-    ApprovedCoachSummary? cloudCoach = _selectedCloudCoach;
-    if (cloudCoach == null || cloudCoach.id != coachId) {
-      try {
-        cloudCoach = await _reviewApi.fetchAvailableCoach(coachId);
-      } catch (_) {}
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('is_logged_in', true);
-    await prefs.setString('user_role', 'coach');
-    await prefs.setString('coach_id', coachId);
-    await prefs.setString('coach_name', coachName);
-    await prefs.remove('coach_access_token');
-
-    final loadedProfile = await CoachProfileStorage.loadForCoach(
-      coachId: coachId,
-      fallbackName: coachName,
-      fallbackAcademy: prefs.getString('coach_academy') ?? '',
-      cloudCoach: cloudCoach,
-    );
-    final updatedProfile = loadedProfile.copyWith(
-      displayName: coachName,
-    );
-    await CoachProfileStorage.saveForCoach(updatedProfile);
-
-    if (!mounted) return;
-    setState(() => _isSubmitting = false);
-
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(
-        builder: (_) => CoachDashboardScreen(
-          coachName: updatedProfile.effectiveName,
-          academyName: updatedProfile.academyName,
-          coachId: coachId,
-          initialCloudCoach: cloudCoach,
-          reviewApi: widget.reviewApi,
-        ),
-      ),
-      (route) => false,
-    );
-  }
-
-  void _prefillSignUpFromRejected(PendingCoachApplication app) {
+  Future<void> _prefillSignUpFromRejected(PendingCoachApplication app) async {
     _suFullNameCtrl.text = app.fullName;
     _suEmailCtrl.text = app.email;
     _suMobileCtrl.text = app.mobileNumber;
+
+    final savedDraft =
+        await CoachProfileStorage.loadSignupDraftForPhone(app.mobileNumber);
+    if (!mounted) return;
+    if (savedDraft != null) {
+      if (_suAddressCtrl.text.trim().isEmpty) {
+        _suAddressCtrl.text = savedDraft.address;
+      }
+      if (_suSpecializationCtrl.text.trim().isEmpty) {
+        _suSpecializationCtrl.text = savedDraft.cloudSpecialization;
+      }
+      if (_suExperienceCtrl.text.trim().isEmpty &&
+          savedDraft.experienceYears != null) {
+        _suExperienceCtrl.text = '${savedDraft.experienceYears}';
+      }
+      if (_suAcademyCtrl.text.trim().isEmpty) {
+        _suAcademyCtrl.text = savedDraft.academyName;
+      }
+      if (_suCertificationsCtrl.text.trim().isEmpty &&
+          savedDraft.certifications.isNotEmpty) {
+        _suCertificationsCtrl.text = savedDraft.certifications.join(', ');
+      }
+    }
+
     setState(() {
       _pendingApplication = null;
       _isSignUp = true;
@@ -657,7 +724,11 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
                                   _buildSuccessBanner(_approvedNotice!),
                                   const SizedBox(height: 14),
                                 ],
-                                if (_authError != null) ...[
+                                if (_blockedAuthStatus != null) ...[
+                                  _buildBlockedStatusBanner(
+                                      _blockedAuthStatus!),
+                                  const SizedBox(height: 14),
+                                ] else if (_authError != null) ...[
                                   _buildErrorBanner(_authError!),
                                   const SizedBox(height: 14),
                                 ],
@@ -808,15 +879,188 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
     );
   }
 
+  Widget _buildBlockedStatusBanner(CoachAuthResult result) {
+    final isRejectedOrDisabled = result.isRejected || result.isDisabled;
+    final isOnHold = result.isOnHold;
+    final Color bg = isRejectedOrDisabled
+        ? const Color(0xFFFEF2F2)
+        : (isOnHold ? const Color(0xFFFFFBEB) : AppTheme.iceBlue);
+    final Color border = isRejectedOrDisabled
+        ? const Color(0xFFFECACA)
+        : (isOnHold ? const Color(0xFFFDE68A) : AppTheme.lightBlue);
+    final Color fg = isRejectedOrDisabled
+        ? const Color(0xFF991B1B)
+        : (isOnHold ? const Color(0xFF92400E) : AppTheme.navyBlue);
+    final Color accent = isRejectedOrDisabled
+        ? const Color(0xFFDC2626)
+        : (isOnHold ? const Color(0xFFD97706) : AppTheme.electricBlue);
+    final String statusLabel = result.isDisabled
+        ? 'ACCOUNT DISABLED'
+        : result.isRejected
+            ? 'APPLICATION REJECTED'
+            : result.isOnHold
+                ? 'ON HOLD — INFO REQUESTED'
+                : 'PENDING VERIFICATION';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                result.isDisabled
+                    ? Icons.block_rounded
+                    : (result.isRejected
+                        ? Icons.cancel_rounded
+                        : (isOnHold
+                            ? Icons.pause_circle_filled_rounded
+                            : Icons.hourglass_top_rounded)),
+                size: 18,
+                color: accent,
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: border),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.4,
+                    color: accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (result.message.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              result.message.trim(),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: fg,
+                height: 1.35,
+              ),
+            ),
+          ],
+          if (result.missingInfoNote != null &&
+              result.missingInfoNote!.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _adminNoteCallout(
+              title: 'Admin Request Note',
+              body: result.missingInfoNote!.trim(),
+              accent: const Color(0xFFD97706),
+              background: Colors.white,
+            ),
+          ],
+          if (result.rejectionReason != null &&
+              result.rejectionReason!.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _adminNoteCallout(
+              title: 'Rejection Reason',
+              body: result.rejectionReason!.trim(),
+              subtitle: (result.rejectedBy != null &&
+                      result.rejectedBy!.trim().isNotEmpty)
+                  ? 'Reviewed by ${result.rejectedBy!.trim()}'
+                  : null,
+              accent: const Color(0xFFDC2626),
+              background: Colors.white,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _adminNoteCallout({
+    required String title,
+    required String body,
+    String? subtitle,
+    required Color accent,
+    Color background = const Color(0xFFFFFBEB),
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title.toUpperCase(),
+            style: TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.4,
+              color: accent,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            body,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.navyBlue,
+              height: 1.35,
+            ),
+          ),
+          if (subtitle != null && subtitle.trim().isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              style: const TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.slateBlue,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildPendingApprovalCard(PendingCoachApplication app) {
-    final normalized = app.status.toLowerCase();
-    final isRejected = normalized == 'rejected' || normalized == 'withdrawn';
+    final normalized = CoachAuthResult.normalizeAccountStatus(app.status);
+    final rawLow = app.status.trim().toLowerCase();
+    final isRejected = normalized == 'rejected';
+    final isDisabled = normalized == 'disabled';
+    final isOnHold = normalized == 'on_hold';
+    final isRedState = isRejected || isDisabled;
+
     final badgeLabel = switch (normalized) {
-      'under_review' => 'UNDER ADMIN REVIEW',
-      'needs_documents' => 'NEEDS DOCUMENTS',
-      'rejected' || 'withdrawn' => 'APPLICATION REJECTED',
-      _ => 'PENDING ADMIN APPROVAL',
+      'rejected' => 'APPLICATION REJECTED',
+      'disabled' => 'ACCOUNT DISABLED',
+      'on_hold' => 'ON HOLD — ACTION REQUIRED',
+      _ => rawLow == 'under_review'
+          ? 'UNDER ADMIN REVIEW'
+          : 'PENDING ADMIN APPROVAL',
     };
+
+    final arenaLabels = app.assignedFranchises.isNotEmpty
+        ? app.assignedFranchises.map((f) => f.displayLabel).toList()
+        : app.assignedFranchiseIds;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -827,14 +1071,20 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
               width: 42,
               height: 42,
               decoration: BoxDecoration(
-                color: isRejected
+                color: isRedState
                     ? const Color(0xFFFEE2E2)
                     : const Color(0xFFFEF3C7),
                 shape: BoxShape.circle,
               ),
               child: Icon(
-                isRejected ? Icons.cancel_rounded : Icons.hourglass_top_rounded,
-                color: isRejected
+                isDisabled
+                    ? Icons.block_rounded
+                    : (isRejected
+                        ? Icons.cancel_rounded
+                        : (isOnHold
+                            ? Icons.pause_circle_filled_rounded
+                            : Icons.hourglass_top_rounded)),
+                color: isRedState
                     ? const Color(0xFFDC2626)
                     : const Color(0xFFD97706),
                 size: 22,
@@ -845,7 +1095,7 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (isRejected)
+                  if (isRedState)
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 3),
@@ -902,9 +1152,13 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
               Text(
                 app.message.isNotEmpty
                     ? app.message
-                    : (isRejected
-                        ? 'Your coach application was not approved by the admin team.'
-                        : 'Your application has been submitted to the Admin Panel request queue. Once approved, tap Check Approval Status to sign in.'),
+                    : (isDisabled
+                        ? 'Your coach account has been disabled by the HexGen Admin team. Please contact support for assistance.'
+                        : (isRejected
+                            ? 'Your coach application was not approved by the admin team.'
+                            : (isOnHold
+                                ? 'Admin placed your application on hold pending requested details.'
+                                : 'Your application has been submitted to the Admin Panel request queue. Once approved, tap Check Approval Status to sign in.'))),
                 style: const TextStyle(
                   fontSize: 12,
                   color: AppTheme.navyBlue,
@@ -912,6 +1166,29 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
                   fontWeight: FontWeight.w500,
                 ),
               ),
+              if (app.missingInfoNote != null &&
+                  app.missingInfoNote!.trim().isNotEmpty) ...[
+                const SizedBox(height: 10),
+                _adminNoteCallout(
+                  title: 'Admin Request Note',
+                  body: app.missingInfoNote!.trim(),
+                  accent: const Color(0xFFD97706),
+                ),
+              ],
+              if (app.rejectionReason != null &&
+                  app.rejectionReason!.trim().isNotEmpty) ...[
+                const SizedBox(height: 10),
+                _adminNoteCallout(
+                  title: 'Rejection Reason',
+                  body: app.rejectionReason!.trim(),
+                  subtitle: (app.rejectedBy != null &&
+                          app.rejectedBy!.trim().isNotEmpty)
+                      ? 'Reviewed by ${app.rejectedBy!.trim()}'
+                      : null,
+                  accent: const Color(0xFFDC2626),
+                  background: const Color(0xFFFEF2F2),
+                ),
+              ],
               const SizedBox(height: 10),
               if (app.applicationId.isNotEmpty)
                 _pendingMetaRow('Application ID', app.applicationId),
@@ -919,6 +1196,8 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
                 _pendingMetaRow('Mobile', app.mobileNumber),
               if (app.email.isNotEmpty)
                 _pendingMetaRow('Email', app.email),
+              if (arenaLabels.isNotEmpty)
+                _pendingMetaRow('Assigned Arenas', arenaLabels.join(', ')),
             ],
           ),
         ),
@@ -928,10 +1207,10 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
           icon: Icons.refresh_rounded,
           onPressed: _checkingApproval ? null : _checkApprovalStatus,
         ),
-        if (isRejected) ...[
+        if (isRejected || isOnHold) ...[
           const SizedBox(height: 10),
           HexgenButton(
-            text: 'EDIT & RE-APPLY',
+            text: isOnHold ? 'EDIT & RE-SUBMIT DETAILS' : 'EDIT & RE-APPLY',
             icon: Icons.edit_rounded,
             isOutlined: true,
             onPressed: () => _prefillSignUpFromRejected(app),
@@ -948,6 +1227,7 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
               setState(() {
                 _pendingApplication = null;
                 _authError = null;
+                _blockedAuthStatus = null;
                 _isSignUp = false;
               });
             },
@@ -1086,84 +1366,6 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
             ],
           ),
         ),
-        const SizedBox(height: 14),
-        Center(
-          child: TextButton.icon(
-            onPressed: () => setState(() => _showUuidFallback = !_showUuidFallback),
-            icon: Icon(
-              _showUuidFallback
-                  ? Icons.expand_less_rounded
-                  : Icons.vpn_key_outlined,
-              size: 16,
-              color: AppTheme.electricBlue,
-            ),
-            label: Text(
-              _showUuidFallback
-                  ? 'HIDE APPROVED COACH UUID ACCESS'
-                  : 'USE APPROVED COACH UUID (QUICK ACCESS)',
-              style: const TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w800,
-                color: AppTheme.electricBlue,
-              ),
-            ),
-          ),
-        ),
-        if (_showUuidFallback) ...[
-          const Divider(height: 20, color: AppTheme.cardBorderColor),
-          Form(
-            key: _uuidFormKey,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildCloudCoachSelector(),
-                const SizedBox(height: 12),
-                _buildFieldLabel('COACH UUID / ID'),
-                const SizedBox(height: 6),
-                TextFormField(
-                  controller: _coachIdController,
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    hintText: 'Select cloud coach above or paste UUID',
-                    prefixIcon: Icon(
-                      Icons.badge_outlined,
-                      color: AppTheme.electricBlue,
-                      size: 20,
-                    ),
-                  ),
-                  validator: (val) => (val == null || val.trim().isEmpty)
-                      ? 'Coach ID is required'
-                      : null,
-                ),
-                const SizedBox(height: 12),
-                _buildFieldLabel('COACH NAME'),
-                const SizedBox(height: 6),
-                TextFormField(
-                  controller: _coachNameController,
-                  textInputAction: TextInputAction.done,
-                  decoration: const InputDecoration(
-                    hintText: 'Your display name',
-                    prefixIcon: Icon(
-                      Icons.person_outline_rounded,
-                      color: AppTheme.electricBlue,
-                      size: 20,
-                    ),
-                  ),
-                  validator: (val) => (val == null || val.trim().isEmpty)
-                      ? 'Coach name is required'
-                      : null,
-                ),
-                const SizedBox(height: 14),
-                HexgenButton(
-                  text: 'CONTINUE WITH COACH UUID',
-                  icon: Icons.arrow_forward_rounded,
-                  isOutlined: true,
-                  onPressed: _isSubmitting ? null : _signInWithCloudUuid,
-                ),
-              ],
-            ),
-          ),
-        ],
       ],
     );
   }
@@ -1184,7 +1386,7 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
           ),
           const SizedBox(height: 4),
           const Text(
-            'Register with your details and 4-digit PIN. Once Admin approves your request, you can sign in and complete your full coaching profile.',
+            'Enter your contact credentials and initial coaching details below. Once Admin approves your request, you can complete your full profile & fee packages inside the app.',
             style: TextStyle(
               fontSize: 12,
               color: AppTheme.slateBlue,
@@ -1203,12 +1405,12 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
             child: const Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.info_outline_rounded,
+                Icon(Icons.assignment_ind_outlined,
                     size: 16, color: AppTheme.electricBlue),
                 SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Bio, Specialization, Sessions, Fee Packages & Awards are filled in your Profile tab immediately after Admin approval.',
+                    'Phase 1 Registration: Submit your initial identity details for Admin review. You will complete your full coaching bio & pricing cards after initial approval.',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -1262,79 +1464,50 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
               return null;
             },
           ),
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildFieldLabel('CREATE 4-DIGIT PIN *'),
-                    const SizedBox(height: 6),
-                    TextFormField(
-                      controller: _suPinCtrl,
-                      obscureText: _obscureSignUpPin,
-                      keyboardType: TextInputType.number,
-                      maxLength: 4,
-                      decoration: InputDecoration(
-                        counterText: '',
-                        hintText: '4 digits',
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            _obscureSignUpPin
-                                ? Icons.visibility_off_outlined
-                                : Icons.visibility_outlined,
-                            size: 18,
-                            color: AppTheme.slateBlue,
-                          ),
-                          onPressed: () => setState(
-                            () => _obscureSignUpPin = !_obscureSignUpPin,
-                          ),
-                        ),
-                      ),
-                      validator: (v) {
-                        final s = (v ?? '').trim();
-                        if (!RegExp(r'^\d{4}$').hasMatch(s)) {
-                          return '4 digits';
-                        }
-                        return null;
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildFieldLabel('CONFIRM PIN *'),
-                    const SizedBox(height: 6),
-                    TextFormField(
-                      controller: _suConfirmPinCtrl,
-                      obscureText: _obscureSignUpPin,
-                      keyboardType: TextInputType.number,
-                      maxLength: 4,
-                      decoration: const InputDecoration(
-                        counterText: '',
-                        hintText: 'Re-enter',
-                      ),
-                      validator: (v) {
-                        if ((v ?? '').trim() != _suPinCtrl.text.trim()) {
-                          return 'Mismatch';
-                        }
-                        return null;
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          _buildTextInput(
+            label: 'RESIDENTIAL / ARENA ADDRESS',
+            controller: _suAddressCtrl,
+            hint: 'e.g. Plot 18, 5th Avenue, Anna Nagar, Chennai',
+            icon: Icons.home_outlined,
+            maxLines: 2,
           ),
-          const SizedBox(height: 18),
+          _buildTextInput(
+            label: 'PRIMARY SPECIALIZATION',
+            controller: _suSpecializationCtrl,
+            hint: 'e.g. Fast Bowling & Pace Analysis',
+            icon: Icons.bolt_rounded,
+          ),
+          _buildTextInput(
+            label: 'EXPERIENCE (YEARS)',
+            controller: _suExperienceCtrl,
+            hint: 'e.g. 5',
+            icon: Icons.timeline_rounded,
+            keyboardType: TextInputType.number,
+            validator: (v) {
+              final s = (v ?? '').trim();
+              if (s.isEmpty) return null;
+              final parsed = int.tryParse(s);
+              if (parsed == null || parsed < 0 || parsed > 100) {
+                return 'Enter 0–100 years';
+              }
+              return null;
+            },
+          ),
+          _buildTextInput(
+            label: 'ACADEMY / ARENA NAME',
+            controller: _suAcademyCtrl,
+            hint: 'e.g. HexGen Cricket Arena',
+            icon: Icons.stadium_outlined,
+          ),
+          _buildTextInput(
+            label: 'CERTIFICATIONS / VERIFICATION DOCS',
+            controller: _suCertificationsCtrl,
+            hint: 'e.g. BCCI Level-2, AI Pose Certified',
+            icon: Icons.verified_outlined,
+          ),
+          const SizedBox(height: 20),
           HexgenButton(
-            text: _isSubmitting
-                ? 'SUBMITTING TO ADMIN...'
-                : 'SUBMIT APPLICATION TO ADMIN',
+            text: _isSubmitting ? 'SUBMITTING APPLICATION...' : 'SUBMIT APPLICATION TO ADMIN',
             icon: Icons.send_rounded,
             onPressed: _isSubmitting ? null : _submitSignUp,
           ),
@@ -1374,154 +1547,6 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildCloudCoachSelector() {
-    if (_loadingCloudCoaches) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: AppTheme.iceBlue,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppTheme.lightBlue),
-        ),
-        child: const Row(
-          children: [
-            SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: AppTheme.electricBlue,
-              ),
-            ),
-            SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Loading approved coaches from cloud...',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.navyBlue,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (_cloudCoaches.isEmpty) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF8FAFC),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppTheme.cardBorderColor),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.cloud_off_rounded, size: 16, color: AppTheme.slateBlue),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                _cloudError != null
-                    ? 'Could not reach cloud coaches list. Enter ID manually or retry.'
-                    : 'No approved cloud coaches found.',
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: AppTheme.slateBlue,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            TextButton(
-              onPressed: _fetchCloudCoaches,
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-              ),
-              child: const Text(
-                'RETRY',
-                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: _buildFieldLabel('CLOUD COACH ACCOUNT (ADMIN PANEL)'),
-            ),
-            const SizedBox(width: 8),
-            InkWell(
-              onTap: _fetchCloudCoaches,
-              child: const Text(
-                'REFRESH',
-                style: TextStyle(
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w800,
-                  color: AppTheme.electricBlue,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: AppTheme.iceBlue.withValues(alpha: 0.7),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppTheme.lightBlue),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<ApprovedCoachSummary>(
-              value: _selectedCloudCoach,
-              isExpanded: true,
-              hint: const Text(
-                'Select approved coach...',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: AppTheme.slateBlue,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              items: _cloudCoaches.map((coach) {
-                final label = (coach.displayName ?? '').trim().isNotEmpty
-                    ? coach.displayName!.trim()
-                    : coach.name;
-                final spec = (coach.specialization ?? '').trim();
-                return DropdownMenuItem<ApprovedCoachSummary>(
-                  value: coach,
-                  child: Text(
-                    spec.isNotEmpty ? '$label • $spec' : label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.navyBlue,
-                    ),
-                  ),
-                );
-              }).toList(),
-              onChanged: (coach) {
-                if (coach != null) {
-                  _applyCloudCoach(coach);
-                }
-              },
-            ),
-          ),
-        ),
-      ],
     );
   }
 

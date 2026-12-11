@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -405,5 +406,164 @@ void main() {
     expect(find.text('PUBLISHED FEEDBACK REPORT'), findsOneWidget);
     expect(find.text('Stay balanced'), findsOneWidget);
     expect(find.text('PUBLISH & SEND REPORT TO ATHLETE'), findsNothing);
+  });
+
+  test('ReviewApi uploads review media to R2, sends media paths on reply, and parses media URLs', () async {
+    final fakeAudioBytes = Uint8List.fromList([1, 2, 3, 4, 5]);
+    final fakePngBytes = Uint8List.fromList([137, 80, 78, 71]);
+    Map<String, dynamic>? uploadReqBody;
+    Map<String, dynamic>? replyBody;
+    String? putContentType;
+    String? putSha256;
+
+    final mockClient = MockClient((http.Request request) async {
+      if (request.method == 'POST' &&
+          request.url.path == '/api/v1/coach/review-requests/$_testRequestId/media/upload-request') {
+        uploadReqBody = jsonDecode(request.body) as Map<String, dynamic>;
+        final mediaType = uploadReqBody!['media_type'];
+        return http.Response(
+          jsonEncode({
+            'upload_url': 'https://r2.example.com/upload/$mediaType?sig=123',
+            'object_key': 'reviews/$_testRequestId/$mediaType.bin',
+            'expires_in_seconds': 900,
+          }),
+          200,
+        );
+      }
+      if (request.method == 'PUT' &&
+          request.url.host == 'r2.example.com') {
+        putContentType = request.headers['Content-Type'];
+        putSha256 = request.headers['x-amz-meta-sha256'];
+        return http.Response('', 200);
+      }
+      if (request.method == 'POST' &&
+          request.url.path == '/api/v1/coach/review-requests/$_testRequestId/reply') {
+        replyBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(jsonEncode({'status': 'published'}), 200);
+      }
+      if (request.method == 'GET' &&
+          request.url.path == '/api/v1/coach/review-requests') {
+        return http.Response(
+          jsonEncode({
+            'items': [
+              {
+                'id': _testRequestId,
+                'player_id': 1,
+                'player_name': 'Seenu',
+                'topic': 'Bowling Line & Length',
+                'question': 'Seam wobble',
+                'status': 'published',
+                'strength': 'Good rhythm',
+                'focus': 'Keep wrist behind ball',
+                'audio_url': 'https://r2.example.com/audio.m4a',
+                'audio_duration_seconds': 24,
+                'snap_frame_url': 'https://r2.example.com/snap.png',
+                'reference_image_url': 'https://r2.example.com/ref.jpg',
+                'media_expires_in_seconds': 3600,
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+
+    final api = ReviewApi(
+      client: mockClient,
+      baseUrl: 'https://api.example.com',
+      coachId: _testCoachUuid,
+      demoKey: 'secret-demo-key',
+    );
+
+    final audioKey = await api.uploadReviewMedia(
+      _testRequestId,
+      mediaType: 'audio',
+      contentType: 'audio/mp4',
+      bytes: fakeAudioBytes,
+    );
+    expect(audioKey, 'reviews/$_testRequestId/audio.bin');
+    expect(uploadReqBody!['file_size_bytes'], fakeAudioBytes.length);
+    expect(putContentType, 'audio/mp4');
+    expect(putSha256, hasLength(64));
+
+    final snapKey = await api.uploadReviewMedia(
+      _testRequestId,
+      mediaType: 'snap_frame',
+      contentType: 'image/png',
+      bytes: fakePngBytes,
+    );
+    expect(snapKey, 'reviews/$_testRequestId/snap_frame.bin');
+
+    await api.reply(
+      _testRequestId,
+      strength: 'Good rhythm',
+      focus: 'Keep wrist behind ball',
+      notes: 'Notes',
+      drill: 'Wrist snap drill',
+      audioPath: audioKey,
+      audioDurationSeconds: 24,
+      snapFramePath: snapKey,
+    );
+
+    expect(replyBody!['audio_path'], audioKey);
+    expect(replyBody!['audio_duration_seconds'], 24);
+    expect(replyBody!['snap_frame_path'], snapKey);
+    expect(replyBody!.containsKey('reference_image_path'), isFalse);
+
+    final items = await api.fetchRequests();
+    expect(items.single.hasAudio, isTrue);
+    expect(items.single.audioDurationSeconds, 24);
+    expect(items.single.hasSnapFrame, isTrue);
+    expect(items.single.hasReferenceImage, isTrue);
+    expect(items.single.mediaExpiresInSeconds, 3600);
+  });
+
+  testWidgets('CoachDashboardScreen wires Bearer token to ReviewApi for review requests', (
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'is_logged_in': true,
+      'coach_access_token': 'stored-coach-jwt',
+    });
+
+    final authHeaders = <String>[];
+    final mockClient = MockClient((http.Request request) async {
+      if (request.url.path == '/api/v1/coach/profile') {
+        return http.Response(
+          jsonEncode({
+            'id': _testCoachUuid,
+            'name': 'Kavin',
+          }),
+          200,
+        );
+      }
+      if (request.url.path == '/api/v1/coach/review-requests') {
+        authHeaders.add(request.headers['Authorization'] ?? '');
+        return http.Response(jsonEncode({'items': []}), 200);
+      }
+      return http.Response('{}', 404);
+    });
+
+    final api = ReviewApi(
+      client: mockClient,
+      baseUrl: 'https://api.example.com',
+      coachId: _testCoachUuid,
+      demoKey: 'secret-demo-key',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CoachDashboardScreen(
+          initialIndex: 0,
+          coachId: _testCoachUuid,
+          reviewApi: api,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(api.accessToken, 'stored-coach-jwt');
+    expect(authHeaders, contains('Bearer stored-coach-jwt'));
   });
 }
