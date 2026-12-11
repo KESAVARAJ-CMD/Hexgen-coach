@@ -508,21 +508,26 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('ABOUT THE SESSIONS'), findsOneWidget);
-      await tester.enterText(
-        find.widgetWithText(TextField, 'e.g., Mon - Sat • 6:00 AM - 8:00 PM'),
-        'Tue - Sun • 5:30 AM - 9:00 AM',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'e.g., U-15, U-19, Senior Club Batters'),
-        'U-17 & State Pace Bowlers',
-      );
+      final availField = find.widgetWithText(TextField, 'e.g., Mon - Sat • 6:00 AM - 8:00 PM');
+      await tester.ensureVisible(availField);
+      await tester.pumpAndSettle();
+      await tester.enterText(availField, 'Tue - Sun • 5:30 AM - 9:00 AM');
+
+      final targetField = find.widgetWithText(TextField, 'e.g., U-15, U-19, Senior Club Batters');
+      await tester.ensureVisible(targetField);
+      await tester.pumpAndSettle();
+      await tester.enterText(targetField, 'U-17 & State Pace Bowlers');
+
       final saveSessionsBtn = find.text('SAVE SESSION DETAILS');
-      await tester.ensureVisible(saveSessionsBtn);
+      await tester.dragFrom(const Offset(400, 500), const Offset(0, -400));
+      await tester.pumpAndSettle();
+      await tester.dragFrom(const Offset(400, 500), const Offset(0, -400));
       await tester.pumpAndSettle();
       await tester.tap(saveSessionsBtn);
       await tester.pumpAndSettle();
 
-      expect(capturedPutBodies.last, {
+      final sessionPut = capturedPutBodies.firstWhere((p) => p.containsKey('availability'));
+      expect(sessionPut, {
         'availability': 'Tue - Sun • 5:30 AM - 9:00 AM',
         'target_athletes': 'U-17 & State Pace Bowlers',
         'session_formats': null,

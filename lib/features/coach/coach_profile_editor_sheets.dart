@@ -75,46 +75,245 @@ Future<CoachProfileData?> showEditSessionInfoSheet(
   BuildContext context,
   CoachProfileData current,
 ) {
-  final availabilityCtrl = TextEditingController(text: current.availability);
-  final targetCtrl = TextEditingController(text: current.targetAthletes);
-  final formatsCtrl = TextEditingController(text: current.sessionFormats);
-  final locationsCtrl = TextEditingController(text: current.coachingLocations);
-
   return showModalBottomSheet<CoachProfileData>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (ctx) => _EditorSheetWrapper(
-      title: 'ABOUT THE SESSIONS',
-      subtitle: 'Set your availability, athlete categories, formats, and coaching locations.',
+    builder: (ctx) => _SessionInfoSheetContent(current: current),
+  );
+}
+
+class _SessionInfoSheetContent extends StatefulWidget {
+  final CoachProfileData current;
+  const _SessionInfoSheetContent({required this.current});
+
+  @override
+  State<_SessionInfoSheetContent> createState() =>
+      _SessionInfoSheetContentState();
+}
+
+class _SessionInfoSheetContentState extends State<_SessionInfoSheetContent> {
+  late final TextEditingController _availabilityCtrl;
+  late final TextEditingController _targetCtrl;
+  late final TextEditingController _formatsCtrl;
+  late final TextEditingController _locationsCtrl;
+
+  static const _availabilityPresets = [
+    'Mon - Sat • 6:00 AM - 8:00 PM',
+    'Mon - Fri • 9:00 AM - 6:00 PM',
+    'Weekends Only • 7:00 AM - 7:00 PM',
+    'All Days • Flexible Hours',
+  ];
+
+  static const _targetPresets = [
+    'U-13 Beginners',
+    'U-15 Juniors',
+    'U-19 Candidates',
+    'Senior Club Batters',
+    'League Bowlers',
+    'Professional Athletes',
+  ];
+
+  static const _formatPresets = [
+    '🎥 Video Reviews',
+    '🏏 1-on-1 Net Sessions',
+    '⚡ Biomechanics Analysis',
+    '🎯 Remote Video Feedback',
+    '🏢 Arena On-Site Coaching',
+    '📊 Telemetry & Pose Audit',
+  ];
+
+  static const _locationPresets = [
+    'Chennai Turf Arena & Online',
+    'Anna Nagar Net Complex & Remote',
+    'HexGen Performance Arena',
+    'Online Remote Reviews Only',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _availabilityCtrl =
+        TextEditingController(text: widget.current.availability);
+    _targetCtrl =
+        TextEditingController(text: widget.current.targetAthletes);
+    _formatsCtrl =
+        TextEditingController(text: widget.current.sessionFormats);
+    _locationsCtrl =
+        TextEditingController(text: widget.current.coachingLocations);
+  }
+
+  @override
+  void dispose() {
+    _availabilityCtrl.dispose();
+    _targetCtrl.dispose();
+    _formatsCtrl.dispose();
+    _locationsCtrl.dispose();
+    super.dispose();
+  }
+
+  void _toggleMultiSelectChip(TextEditingController controller, String item) {
+    final currentList = controller.text
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (currentList.contains(item)) {
+      currentList.remove(item);
+    } else {
+      currentList.add(item);
+    }
+    setState(() {
+      controller.text = currentList.join(', ');
+    });
+  }
+
+  void _selectSingleChip(TextEditingController controller, String value) {
+    setState(() {
+      controller.text = value;
+    });
+  }
+
+  Widget _buildChipGroup({
+    required String label,
+    required List<String> options,
+    required TextEditingController controller,
+    bool isMultiSelect = true,
+  }) {
+    final currentText = controller.text.trim();
+    final selectedItems = isMultiSelect
+        ? currentText
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toSet()
+        : <String>{};
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _field('Availability', availabilityCtrl,
-            maxLines: 2, hint: 'e.g., Mon - Sat • 6:00 AM - 8:00 PM'),
-        _field('Target Athletes', targetCtrl,
-            maxLines: 2, hint: 'e.g., U-15, U-19, Senior Club Batters'),
-        _field('Session Formats', formatsCtrl,
-            maxLines: 2, hint: 'e.g., Video Reviews, 1-on-1 Net Sessions'),
-        _field('Coaching Locations', locationsCtrl,
-            maxLines: 2, hint: 'e.g., Chennai Turf Arena & Online Remote'),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'QUICK SELECT $label'.toUpperCase(),
+              style: const TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0.5,
+                color: AppTheme.electricBlue,
+              ),
+            ),
+            Text(
+              isMultiSelect ? 'Tap chips to toggle' : 'Tap chip to select',
+              style: const TextStyle(
+                fontSize: 9.5,
+                color: AppTheme.slateBlue,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: options.map((option) {
+            final isSelected = isMultiSelect
+                ? selectedItems.contains(option)
+                : currentText == option;
+            return ChoiceChip(
+              label: Text(
+                option,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                  color: isSelected ? Colors.white : AppTheme.navyBlue,
+                ),
+              ),
+              selected: isSelected,
+              selectedColor: AppTheme.electricBlue,
+              backgroundColor: const Color(0xFFF1F5F9),
+              side: BorderSide(
+                color: isSelected
+                    ? AppTheme.electricBlue
+                    : AppTheme.cardBorderColor,
+              ),
+              onSelected: (_) {
+                if (isMultiSelect) {
+                  _toggleMultiSelectChip(controller, option);
+                } else {
+                  _selectSingleChip(controller, option);
+                }
+              },
+            );
+          }).toList(),
+        ),
         const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _EditorSheetWrapper(
+      title: 'ABOUT THE SESSIONS',
+      subtitle:
+          'Tap preset chips below for instant filling or type custom details.',
+      children: [
+        _buildChipGroup(
+          label: 'Availability',
+          options: _availabilityPresets,
+          controller: _availabilityCtrl,
+          isMultiSelect: false,
+        ),
+        _field('Availability', _availabilityCtrl,
+            maxLines: 2, hint: 'e.g., Mon - Sat • 6:00 AM - 8:00 PM'),
+        const SizedBox(height: 6),
+        _buildChipGroup(
+          label: 'Target Athletes',
+          options: _targetPresets,
+          controller: _targetCtrl,
+          isMultiSelect: true,
+        ),
+        _field('Target Athletes', _targetCtrl,
+            maxLines: 2, hint: 'e.g., U-15, U-19, Senior Club Batters'),
+        const SizedBox(height: 6),
+        _buildChipGroup(
+          label: 'Session Formats',
+          options: _formatPresets,
+          controller: _formatsCtrl,
+          isMultiSelect: true,
+        ),
+        _field('Session Formats', _formatsCtrl,
+            maxLines: 2, hint: 'e.g., Video Reviews, 1-on-1 Net Sessions'),
+        const SizedBox(height: 6),
+        _buildChipGroup(
+          label: 'Coaching Locations',
+          options: _locationPresets,
+          controller: _locationsCtrl,
+          isMultiSelect: false,
+        ),
+        _field('Coaching Locations', _locationsCtrl,
+            maxLines: 2, hint: 'e.g., Chennai Turf Arena & Online Remote'),
+        const SizedBox(height: 12),
         HexgenButton(
           text: 'SAVE SESSION DETAILS',
           icon: Icons.check_circle_rounded,
           onPressed: () {
             Navigator.pop(
-              ctx,
-              current.copyWith(
-                availability: availabilityCtrl.text.trim(),
-                targetAthletes: targetCtrl.text.trim(),
-                sessionFormats: formatsCtrl.text.trim(),
-                coachingLocations: locationsCtrl.text.trim(),
+              context,
+              widget.current.copyWith(
+                availability: _availabilityCtrl.text.trim(),
+                targetAthletes: _targetCtrl.text.trim(),
+                sessionFormats: _formatsCtrl.text.trim(),
+                coachingLocations: _locationsCtrl.text.trim(),
               ),
             );
           },
         ),
       ],
-    ),
-  );
+    );
+  }
 }
 
 Future<CoachProfileData?> showEditFeePackageSheet(
