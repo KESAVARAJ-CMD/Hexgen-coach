@@ -418,7 +418,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: CoachDashboardScreen(
-            initialIndex: 3,
+            initialIndex: 2,
             coachId: _kavinUuid,
             coachName: 'Kavin',
             accessToken: 'kavin-jwt-token',
@@ -901,7 +901,7 @@ void main() {
             coachName: 'Coach Kavin',
             coachId: _kavinUuid,
             accessToken: 'kavin-jwt-token',
-            initialIndex: 3,
+            initialIndex: 2,
             reviewApi: api,
           ),
         ),

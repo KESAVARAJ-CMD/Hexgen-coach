@@ -613,6 +613,105 @@ class ReviewApi {
     }
   }
 
+  /// Upload a new profile image or cover photo
+  /// (`POST /api/v1/coach/profile/image/upload-request` & `/complete`).
+  Future<String> uploadProfileImage({
+    required Uint8List bytes,
+    required String contentType,
+    String? accessToken,
+  }) async {
+    if (bytes.isEmpty) {
+      throw const ReviewApiException('Cannot upload an empty image.');
+    }
+    if (bytes.lengthInBytes > 10485760) {
+      throw const ReviewApiException('Image exceeds maximum 10 MB limit.');
+    }
+
+    final sha256Hex = sha256.convert(bytes).toString();
+    try {
+      final reqUri =
+          Uri.parse(host).resolve('/api/v1/coach/profile/image/upload-request');
+      final reqHeaders = accessToken != null && accessToken.trim().isNotEmpty
+          ? _bearerHeaders(accessToken)
+          : _headers;
+
+      final reqResponse = await _httpClient
+          .post(
+            reqUri,
+            headers: reqHeaders,
+            body: jsonEncode({
+              'content_type': contentType,
+              'file_size_bytes': bytes.lengthInBytes,
+              'sha256': sha256Hex,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      final reqBody = _decode(reqResponse);
+      if (reqBody is! Map<String, dynamic>) {
+        throw const ReviewApiException('Invalid profile image upload response.');
+      }
+
+      final uploadUrl =
+          (reqBody['upload_url'] ?? reqBody['uploadUrl'] ?? '').toString().trim();
+      final objectKey =
+          (reqBody['object_key'] ?? reqBody['objectKey'] ?? '').toString().trim();
+      final publicUrl =
+          (reqBody['public_url'] ?? reqBody['publicUrl'] ?? '').toString().trim();
+
+      if (uploadUrl.isNotEmpty && objectKey.isNotEmpty) {
+        final putHeaders = <String, String>{};
+        final extraHeaders = reqBody['required_headers'];
+        if (extraHeaders is Map && extraHeaders.isNotEmpty) {
+          extraHeaders.forEach((k, v) {
+            if (v != null && v.toString().trim().isNotEmpty) {
+              putHeaders[k.toString()] = v.toString().trim();
+            }
+          });
+        } else {
+          putHeaders['Content-Type'] = contentType;
+          putHeaders['x-amz-meta-sha256'] = sha256Hex;
+        }
+
+        final putRes = await _httpClient
+            .put(
+              Uri.parse(uploadUrl),
+              headers: putHeaders,
+              body: bytes,
+            )
+            .timeout(const Duration(seconds: 45));
+
+        if (putRes.statusCode < 200 || putRes.statusCode >= 300) {
+          throw ReviewApiException(
+            'Failed to upload profile image to storage (HTTP ${putRes.statusCode}).',
+            statusCode: putRes.statusCode,
+          );
+        }
+
+        try {
+          final compUri =
+              Uri.parse(host).resolve('/api/v1/coach/profile/image/complete');
+          await _httpClient.post(
+            compUri,
+            headers: reqHeaders,
+            body: jsonEncode({
+              'object_key': objectKey,
+              'file_size_bytes': bytes.lengthInBytes,
+              'sha256': sha256Hex,
+            }),
+          );
+        } catch (_) {}
+      }
+
+      return publicUrl.isNotEmpty ? publicUrl : objectKey;
+    } on ReviewApiException {
+      rethrow;
+    } catch (_) {
+      throw const ReviewApiException(
+          'Unable to upload profile image. Check server connection.');
+    }
+  }
+
   /// Request a presigned R2 upload URL and upload raw document bytes during Coach Sign-Up
   /// (`POST /api/v1/coach-applications/documents/upload-request`).
   Future<Map<String, dynamic>> uploadSignupDocument({

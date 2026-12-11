@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/network/api_service.dart';
 import '../../core/network/review_api.dart';
@@ -505,6 +507,464 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     }
   }
 
+  Future<void> _pickAndUploadProfileImage({bool isCover = false}) async {
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 85,
+      );
+      if (picked == null) return;
+
+      final bytes = await picked.readAsBytes();
+      if (bytes.isEmpty) return;
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                isCover ? 'Uploading cover banner...' : 'Uploading profile image...'),
+            backgroundColor: AppTheme.electricBlue,
+            duration: const Duration(seconds: 2),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+
+      String? uploadedUrl;
+      try {
+        uploadedUrl = await _reviewApi.uploadProfileImage(
+          bytes: bytes,
+          contentType: 'image/jpeg',
+          accessToken: _accessToken,
+        );
+      } catch (_) {
+        final base64Str = base64Encode(bytes);
+        uploadedUrl = 'data:image/jpeg;base64,$base64Str';
+      }
+
+      final updated = isCover
+          ? _profile.copyWith(profileImageUrl: uploadedUrl)
+          : _profile.copyWith(profileImageUrl: uploadedUrl);
+      await _saveUpdatedProfile(updated, syncToCloud: true, syncAbout: true);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content:
+                Text(isCover ? 'Cover banner updated!' : 'Profile avatar updated!'),
+            backgroundColor: const Color(0xFF10B981),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Unable to select image: $e'),
+            backgroundColor: const Color(0xFFEF4444),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // PAGE 1: PLAYERS TAB (Player-Wise Reviews & Practice Assignment)
+  // ═══════════════════════════════════════════════════════════════════════════
+  Widget _buildPlayersTab() {
+    final search = _searchCtrl.text.trim().toLowerCase();
+
+    final Map<String, List<CoachReviewRequest>> playerReviewsMap = {};
+    for (final r in _reviewRequests) {
+      playerReviewsMap.putIfAbsent(r.playerId, () => []).add(r);
+    }
+
+    final demoAthletes = _demoState.athletes;
+    final List<Map<String, dynamic>> playerList = [];
+
+    final allPlayerIds = <String>{
+      ...playerReviewsMap.keys,
+      ...demoAthletes.map((a) => a.id),
+    }.where((id) => id.isNotEmpty).toList();
+
+    for (final pId in allPlayerIds) {
+      final reviews = playerReviewsMap[pId] ?? [];
+      final demoMatches = demoAthletes.where((a) => a.id == pId);
+      final demoMatch = demoMatches.isNotEmpty ? demoMatches.first : null;
+
+      final playerName = reviews.isNotEmpty
+          ? reviews.first.playerName
+          : (demoMatch?.name ?? 'Player $pId');
+
+      final role = demoMatch?.role ?? 'Batter / Bowler';
+
+      if (search.isNotEmpty &&
+          !playerName.toLowerCase().contains(search) &&
+          !pId.toLowerCase().contains(search) &&
+          !role.toLowerCase().contains(search)) {
+        continue;
+      }
+
+      playerList.add({
+        'id': pId,
+        'name': playerName,
+        'role': role,
+        'reviews': reviews,
+        'completedCount': reviews.where((r) => r.isPublished).length,
+        'pendingCount': reviews.where((r) => r.isPending).length,
+      });
+    }
+
+    return RefreshIndicator(
+      onRefresh: _loadReviewRequests,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              gradient: AppTheme.primaryCtaGradient,
+              borderRadius: BorderRadius.circular(18),
+              boxShadow: [
+                BoxShadow(
+                  color: AppTheme.electricBlue.withValues(alpha: 0.2),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.2),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.people_rounded,
+                    size: 24,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'PLAYER-WISE REVIEWS & PRACTICE',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'View review history per athlete & assign next practice routines directly.',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Colors.white.withValues(alpha: 0.9),
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _searchCtrl,
+            onChanged: (_) => setState(() {}),
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.navyBlue,
+            ),
+            decoration: InputDecoration(
+              hintText: 'Search player name or role...',
+              prefixIcon: const Icon(
+                Icons.search_rounded,
+                color: AppTheme.electricBlue,
+                size: 20,
+              ),
+              suffixIcon: _searchCtrl.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() {});
+                      },
+                    )
+                  : null,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 11,
+              ),
+              isDense: true,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (playerList.isEmpty)
+            _buildEmptyState(
+              icon: Icons.person_search_rounded,
+              title: 'No Athletes Found',
+              subtitle: _searchCtrl.text.isNotEmpty
+                  ? 'No player matches your search query.'
+                  : 'Player submissions & review histories will appear here.',
+              color: AppTheme.electricBlue,
+            )
+          else
+            ...playerList.map((player) {
+              final pId = player['id'] as String;
+              final pName = player['name'] as String;
+              final pRole = player['role'] as String;
+              final reviews = player['reviews'] as List<CoachReviewRequest>;
+              final completedCount = player['completedCount'] as int;
+              final pendingCount = player['pendingCount'] as int;
+
+              return Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: AppTheme.navyBlue.withValues(alpha: 0.04),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFF8FAFC),
+                        borderRadius:
+                            BorderRadius.vertical(top: Radius.circular(18)),
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 20,
+                            backgroundColor: AppTheme.iceBlue,
+                            child: Text(
+                              pName.isNotEmpty ? pName[0].toUpperCase() : 'P',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w900,
+                                color: AppTheme.electricBlue,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  pName,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.navyBlue,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '$pRole • ID: ${pId.length > 8 ? pId.substring(0, 8) : pId}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: AppTheme.slateBlue,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: pendingCount > 0
+                                  ? const Color(0xFFFEF3C7)
+                                  : AppTheme.iceBlue,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              pendingCount > 0
+                                  ? '$pendingCount PENDING'
+                                  : '$completedCount REVIEWED',
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                                color: pendingCount > 0
+                                    ? const Color(0xFFD97706)
+                                    : AppTheme.electricBlue,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                    if (reviews.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(14),
+                        child: Text(
+                          'No review requests submitted by this player yet.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: AppTheme.slateBlue,
+                          ),
+                        ),
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'REVIEW HISTORY & FEEDBACK',
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.5,
+                                color: AppTheme.slateBlue,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            ...reviews.map((req) {
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF8FAFC),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: const Color(0xFFE2E8F0),
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            req.topic.isNotEmpty
+                                                ? req.topic
+                                                : 'Video Review',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w800,
+                                              color: AppTheme.navyBlue,
+                                            ),
+                                          ),
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: req.isPublished
+                                                ? const Color(0xFFECFDF5)
+                                                : const Color(0xFFFEF3C7),
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            req.status.toUpperCase(),
+                                            style: TextStyle(
+                                              fontSize: 8.5,
+                                              fontWeight: FontWeight.w900,
+                                              color: req.isPublished
+                                                  ? const Color(0xFF059669)
+                                                  : const Color(0xFFD97706),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    if (req.focus != null &&
+                                        req.focus!.trim().isNotEmpty) ...[
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        'Focus: ${req.focus}',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: AppTheme.slateBlue,
+                                        ),
+                                      ),
+                                    ],
+                                    if (req.drill != null &&
+                                        req.drill!.trim().isNotEmpty) ...[
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        'Recommended Practice: ${req.drill}',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppTheme.electricBlue,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              );
+                            }),
+                          ],
+                        ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                      child: HexgenButton(
+                        text: 'ASSIGN NEXT PRACTICE ROUTINE',
+                        icon: Icons.fitness_center_rounded,
+                        isOutlined: true,
+                        height: 38,
+                        fontSize: 11,
+                        onPressed: () {
+                          _openDispatchDrillSheet(
+                            targetAthleteId: pId,
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
   bool get _isRestrictedProfileMode =>
       _profile.isPartiallyApproved ||
       _profile.accountStatus.toUpperCase().contains('PARTIAL') ||
@@ -514,12 +974,11 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
   Widget build(BuildContext context) {
     final List<Widget> pages = [
       _buildRequestsPage(),
-      _buildAthletesPage(),
-      _buildDrillsPage(),
+      _buildPlayersTab(),
       _buildProfilePage(),
     ];
 
-    final effectiveTab = _isRestrictedProfileMode ? 3 : _currentIndex;
+    final effectiveTab = _isRestrictedProfileMode ? 2 : _currentIndex.clamp(0, 2);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -2795,21 +3254,58 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                       Positioned(
                         top: 10,
                         right: 12,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            _profile.isCloudSynced ? 'CLOUD SYNCED' : 'LOCAL PROFILE',
-                            style: const TextStyle(
-                              fontSize: 8.5,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                              letterSpacing: 0.4,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              onTap: () => _pickAndUploadProfileImage(isCover: true),
+                              borderRadius: BorderRadius.circular(10),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.25),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: const Row(
+                                  children: [
+                                    Icon(Icons.photo_camera_rounded,
+                                        size: 12, color: Colors.white),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'COVER',
+                                      style: TextStyle(
+                                        fontSize: 8.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: Colors.white,
+                                        letterSpacing: 0.4,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
-                          ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                _profile.isCloudSynced
+                                    ? 'CLOUD SYNCED'
+                                    : 'LOCAL PROFILE',
+                                style: const TextStyle(
+                                  fontSize: 8.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -2821,38 +3317,69 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                   offset: const Offset(0, -32),
                   child: Column(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: AppTheme.electricBlue, width: 2.5),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.1),
-                              blurRadius: 8,
-                              offset: const Offset(0, 2),
+                      GestureDetector(
+                        onTap: () => _pickAndUploadProfileImage(isCover: false),
+                        child: Stack(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                    color: AppTheme.electricBlue, width: 2.5),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.1),
+                                    blurRadius: 8,
+                                    offset: const Offset(0, 2),
+                                  ),
+                                ],
+                              ),
+                              child: CircleAvatar(
+                                radius: 36,
+                                backgroundColor: AppTheme.iceBlue,
+                                backgroundImage: hasCloudImage
+                                    ? NetworkImage(_profile.profileImageUrl!)
+                                    : null,
+                                child: !hasCloudImage
+                                    ? Text(
+                                        _profile.effectiveName.isNotEmpty
+                                            ? _profile.effectiveName[0]
+                                                .toUpperCase()
+                                            : 'C',
+                                        style: const TextStyle(
+                                          fontSize: 26,
+                                          fontWeight: FontWeight.w900,
+                                          color: AppTheme.electricBlue,
+                                        ),
+                                      )
+                                    : null,
+                              ),
+                            ),
+                            Positioned(
+                              bottom: 0,
+                              right: 0,
+                              child: Container(
+                                padding: const EdgeInsets.all(5),
+                                decoration: const BoxDecoration(
+                                  color: AppTheme.electricBlue,
+                                  shape: BoxShape.circle,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black26,
+                                      blurRadius: 4,
+                                    ),
+                                  ],
+                                ),
+                                child: const Icon(
+                                  Icons.camera_alt_rounded,
+                                  size: 13,
+                                  color: Colors.white,
+                                ),
+                              ),
                             ),
                           ],
-                        ),
-                        child: CircleAvatar(
-                          radius: 36,
-                          backgroundColor: AppTheme.iceBlue,
-                          backgroundImage: hasCloudImage
-                              ? NetworkImage(_profile.profileImageUrl!)
-                              : null,
-                          child: !hasCloudImage
-                              ? Text(
-                                  _profile.effectiveName.isNotEmpty
-                                      ? _profile.effectiveName[0].toUpperCase()
-                                      : 'C',
-                                  style: const TextStyle(
-                                    fontSize: 26,
-                                    fontWeight: FontWeight.w900,
-                                    color: AppTheme.electricBlue,
-                                  ),
-                                )
-                              : null,
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -3921,23 +4448,17 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                   _buildNavItem(
                     index: 0,
                     label: 'Reviews',
-                    icon: Icons.mark_email_unread_outlined,
-                    activeIcon: Icons.mark_email_unread_rounded,
+                    icon: Icons.rate_review_outlined,
+                    activeIcon: Icons.rate_review_rounded,
                   ),
                   _buildNavItem(
                     index: 1,
-                    label: 'Squad',
-                    icon: Icons.groups_outlined,
-                    activeIcon: Icons.groups_rounded,
+                    label: 'Players',
+                    icon: Icons.people_outline_rounded,
+                    activeIcon: Icons.people_rounded,
                   ),
                   _buildNavItem(
                     index: 2,
-                    label: 'Drills',
-                    icon: Icons.fitness_center_outlined,
-                    activeIcon: Icons.fitness_center_rounded,
-                  ),
-                  _buildNavItem(
-                    index: 3,
                     label: 'Profile',
                     icon: Icons.person_outline_rounded,
                     activeIcon: Icons.person_rounded,
@@ -3957,8 +4478,8 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     required IconData icon,
     required IconData activeIcon,
   }) {
-    final isRestricted = _isRestrictedProfileMode && index != 3;
-    final effectiveTab = _isRestrictedProfileMode ? 3 : _currentIndex;
+    final isRestricted = _isRestrictedProfileMode && index != 2;
+    final effectiveTab = _isRestrictedProfileMode ? 2 : _currentIndex.clamp(0, 2);
     final isSelected = effectiveTab == index;
 
     return Expanded(
