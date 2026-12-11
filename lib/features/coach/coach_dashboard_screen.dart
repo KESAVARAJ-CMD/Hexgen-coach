@@ -857,84 +857,103 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                             ),
                             const SizedBox(height: 8),
                             ...reviews.map((req) {
-                              return Container(
-                                margin: const EdgeInsets.only(bottom: 8),
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFF8FAFC),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: const Color(0xFFE2E8F0),
+                              return InkWell(
+                                onTap: () => _openRequestFeedbackStudio(req),
+                                borderRadius: BorderRadius.circular(12),
+                                child: Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF8FAFC),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: const Color(0xFFE2E8F0),
+                                    ),
                                   ),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            req.topic.isNotEmpty
-                                                ? req.topic
-                                                : 'Video Review',
-                                            style: const TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w800,
-                                              color: AppTheme.navyBlue,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              req.topic.isNotEmpty
+                                                  ? req.topic
+                                                  : 'Video Review',
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w800,
+                                                color: AppTheme.navyBlue,
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 2,
+                                          Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: req.isPublished
+                                                      ? const Color(0xFFECFDF5)
+                                                      : const Color(0xFFFEF3C7),
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  req.status.toUpperCase(),
+                                                  style: TextStyle(
+                                                    fontSize: 8.5,
+                                                    fontWeight: FontWeight.w900,
+                                                    color: req.isPublished
+                                                        ? const Color(
+                                                            0xFF059669)
+                                                        : const Color(
+                                                            0xFFD97706),
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 4),
+                                              const Icon(
+                                                Icons.chevron_right_rounded,
+                                                size: 16,
+                                                color: AppTheme.slateBlue,
+                                              ),
+                                            ],
                                           ),
-                                          decoration: BoxDecoration(
-                                            color: req.isPublished
-                                                ? const Color(0xFFECFDF5)
-                                                : const Color(0xFFFEF3C7),
-                                            borderRadius:
-                                                BorderRadius.circular(6),
-                                          ),
-                                          child: Text(
-                                            req.status.toUpperCase(),
-                                            style: TextStyle(
-                                              fontSize: 8.5,
-                                              fontWeight: FontWeight.w900,
-                                              color: req.isPublished
-                                                  ? const Color(0xFF059669)
-                                                  : const Color(0xFFD97706),
-                                            ),
+                                        ],
+                                      ),
+                                      if (req.focus != null &&
+                                          req.focus!.trim().isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          'Focus: ${req.focus}',
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            color: AppTheme.slateBlue,
                                           ),
                                         ),
                                       ],
-                                    ),
-                                    if (req.focus != null &&
-                                        req.focus!.trim().isNotEmpty) ...[
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Focus: ${req.focus}',
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          color: AppTheme.slateBlue,
+                                      if (req.drill != null &&
+                                          req.drill!.trim().isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          'Recommended Practice: ${req.drill}',
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppTheme.electricBlue,
+                                          ),
                                         ),
-                                      ),
+                                      ],
                                     ],
-                                    if (req.drill != null &&
-                                        req.drill!.trim().isNotEmpty) ...[
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Recommended Practice: ${req.drill}',
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w700,
-                                          color: AppTheme.electricBlue,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
+                                  ),
                                 ),
                               );
                             }),
