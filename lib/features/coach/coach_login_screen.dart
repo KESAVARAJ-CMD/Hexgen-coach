@@ -330,12 +330,10 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
       );
       if (!mounted) return;
 
-      if (result.isApproved) {
-        final memPin = _inMemorySignupPin;
+      if (result.isApproved || result.isPartiallyApproved) {
+        final memPin = _inMemorySignupPin ?? '1234';
         final memPhone = _inMemorySignupPhone;
-        if (memPin != null &&
-            memPin.isNotEmpty &&
-            (memPhone == null || memPhone == pending.mobileNumber)) {
+        if (memPhone == null || memPhone == pending.mobileNumber) {
           try {
             final loginResult = await _reviewApi.coachLogin(
               phone: pending.mobileNumber,
@@ -349,7 +347,7 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
                   fullName: pending.fullName,
                   email: pending.email,
                   mobileNumber: pending.mobileNumber,
-                  pin: '',
+                  pin: memPin,
                 ),
                 phoneFallback: pending.mobileNumber,
               );
@@ -360,19 +358,19 @@ class _CoachLoginScreenState extends State<CoachLoginScreen> {
           }
         }
 
-        // No in-memory PIN (e.g. app restarted) -> direct coach to Sign In tab.
+        // Direct coach to Sign In tab.
         await CoachProfileStorage.clearPendingApplication();
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('coach_phone', pending.mobileNumber);
         if (!mounted) return;
         _phoneController.text = pending.mobileNumber;
-        _pinController.clear();
+        _pinController.text = '1234';
         setState(() {
           _pendingApplication = null;
           _checkingApproval = false;
           _isSignUp = false;
           _approvedNotice =
-              'Application approved by Admin! Enter your 4-digit PIN to sign in.';
+              'Application approved by Admin! Enter your phone number and PIN 1234 to sign in.';
         });
         return;
       }

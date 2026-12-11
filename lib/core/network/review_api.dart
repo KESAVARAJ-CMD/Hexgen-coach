@@ -1424,13 +1424,13 @@ class CoachAuthResult {
       coachSummary = ApprovedCoachSummary.fromJson(rawCoach);
     } else if ((json['id'] != null || json['coach_id'] != null) &&
         (json['name'] != null || json['full_name'] != null) &&
-        normalizedStatus == 'approved') {
+        (normalizedStatus == 'approved' || normalizedStatus == 'partially_approved')) {
       coachSummary = ApprovedCoachSummary.fromJson(json);
     }
 
     final resolvedCoachId = (json['coach_id'] ??
             coachSummary?.id ??
-            (normalizedStatus == 'approved' ? json['id'] : null))
+            ((normalizedStatus == 'approved' || normalizedStatus == 'partially_approved') ? json['id'] : null))
         ?.toString()
         .trim();
 
