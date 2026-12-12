@@ -790,9 +790,10 @@ void main() {
           }
           return http.Response(
             jsonEncode({
-              'detail': 'Coach account disabled.',
-              'status': 'DISABLED',
-              'message': 'Your coach account has been disabled by Admin.',
+              'detail': {
+                'account_status': 'DISABLED',
+                'message': 'Your coach account has been disabled by Admin.',
+              },
             }),
             403,
           );

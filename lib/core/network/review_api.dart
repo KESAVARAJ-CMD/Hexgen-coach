@@ -314,25 +314,41 @@ class ReviewApi {
           )
           .timeout(const Duration(seconds: 12));
 
-      if (response.statusCode == 403 || response.statusCode == 423) {
+      if (response.statusCode >= 400 && response.statusCode < 500) {
         try {
-          final errBody = response.body.isNotEmpty
-              ? jsonDecode(response.body)
-              : null;
-          if (errBody is Map<String, dynamic> &&
-              (errBody.containsKey('status') ||
-                  errBody.containsKey('approval_status') ||
-                  errBody.containsKey('application_status') ||
-                  errBody.containsKey('missing_info_note') ||
-                  errBody.containsKey('missingInfoNote') ||
-                  errBody.containsKey('rejection_reason') ||
-                  errBody.containsKey('rejectionReason'))) {
-            return CoachAuthResult.fromJson(
-              errBody,
-              fallbackIdentifier: trimmedPhone,
-            );
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map<String, dynamic>) {
+            final detail = decoded['detail'];
+            final payload = {
+              ...decoded,
+              if (detail is Map<String, dynamic>) ...detail,
+            };
+            final rawStatus = payload['application_status'] ??
+                payload['account_status'] ??
+                payload['status'] ??
+                payload['approval_status'] ??
+                payload['approvalStatus'];
+            if (rawStatus is String) {
+              final status = CoachAuthResult.normalizeAccountStatus(rawStatus);
+              final isExplicitPending = const {
+                'pending',
+                'pending_verification',
+                'pending_approval',
+              }.contains(rawStatus.trim().toLowerCase().replaceAll(
+                RegExp(r'[ -]'), '_',
+              ));
+              if (isExplicitPending ||
+                  const {'rejected', 'disabled', 'on_hold'}.contains(status)) {
+                return CoachAuthResult.fromJson(
+                  {...payload, 'application_status': rawStatus},
+                  fallbackIdentifier: trimmedPhone,
+                );
+              }
+            }
           }
-        } catch (_) {}
+        } on FormatException {
+          // Let the standard decoder handle an unstructured error response.
+        }
       }
 
       final body = _decode(response);
