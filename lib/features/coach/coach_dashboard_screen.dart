@@ -13,8 +13,9 @@ import '../../core/widgets/hexgen_card.dart';
 import '../../models/coach_profile_data.dart';
 import 'coach_feedback_studio_screen.dart';
 import 'coach_login_screen.dart';
+import 'coach_notifications_screen.dart';
+import 'coach_player_reviews_screen.dart';
 import 'coach_profile_editor_sheets.dart';
-import 'dispatch_drill_sheet.dart';
 
 class CoachDashboardScreen extends StatefulWidget {
   final String coachName;
@@ -52,7 +53,10 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
   late final bool _ownsReviewApi;
   late CoachProfileData _profile;
   String? _accessToken;
-  List<CoachReviewRequest> _reviewRequests = [];
+  int _unreadNotificationCount = 0;
+  final _reviewRequestList =
+      ValueNotifier<List<CoachReviewRequest>>(const []);
+  List<CoachReviewRequest> get _reviewRequests => _reviewRequestList.value;
   bool _loadingReviews = false;
   bool _loadingProfile = false;
   String? _reviewError;
@@ -111,6 +115,8 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     } else if (_reviewApi.accessToken != _accessToken) {
       _reviewApi.accessToken = _accessToken;
     }
+
+    _refreshNotificationBadge();
 
     final targetId = _profile.coachId.trim().isNotEmpty
         ? _profile.coachId.trim()
@@ -295,6 +301,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       _reviewApi.dispose();
     }
     _searchCtrl.dispose();
+    _reviewRequestList.dispose();
     super.dispose();
   }
 
@@ -321,7 +328,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       final requests = await _reviewApi.fetchRequests();
       if (!mounted || version != _reviewLoadVersion) return;
       setState(() {
-        _reviewRequests = requests;
+        _reviewRequestList.value = requests;
         _loadingReviews = false;
         _reviewError = null;
       });
@@ -345,23 +352,6 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
         );
       }
     }
-  }
-
-  void _openDispatchDrillSheet({
-    String? targetSquadId,
-    String? targetAthleteId,
-    int initialDispatchType = 0,
-  }) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => DispatchDrillSheet(
-        targetSquadId: targetSquadId,
-        targetAthleteId: targetAthleteId,
-        initialDispatchType: initialDispatchType,
-      ),
-    );
   }
 
   Future<void> _openRequestFeedbackStudio(CoachReviewRequest req) async {
@@ -525,39 +515,179 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // PAGE 1: PLAYERS TAB (Pure Real API Review Requests Grouped by Player)
-  // ═══════════════════════════════════════════════════════════════════════════
+  Future<void> _openPlayerReviews(String playerId, String playerName) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) => CoachPlayerReviewsScreen(
+          playerId: playerId,
+          playerName: playerName,
+          requests: _reviewRequestList,
+          onOpenReview: _openRequestFeedbackStudio,
+        ),
+      ),
+    );
+  }
+
   Widget _buildPlayersTab() {
     final search = _searchCtrl.text.trim().toLowerCase();
-
-    final Map<String, List<CoachReviewRequest>> playerReviewsMap = {};
-    for (final r in _reviewRequests) {
-      playerReviewsMap.putIfAbsent(r.playerId, () => []).add(r);
+    final reviewsByPlayer = <String, List<CoachReviewRequest>>{};
+    for (final request in _reviewRequests) {
+      final playerId = request.playerId;
+      if (playerId.trim().isEmpty || playerId == 'null') continue;
+      reviewsByPlayer.putIfAbsent(playerId, () => []).add(request);
     }
 
-    final List<Map<String, dynamic>> playerList = [];
-
-    for (final entry in playerReviewsMap.entries) {
-      final pId = entry.key;
+    final playerTiles = <Widget>[];
+    for (final entry in reviewsByPlayer.entries) {
+      final playerId = entry.key;
       final reviews = entry.value;
-      final playerName = reviews.first.playerName.isNotEmpty
-          ? reviews.first.playerName
-          : 'Player $pId';
-
-      if (search.isNotEmpty &&
-          !playerName.toLowerCase().contains(search) &&
-          !pId.toLowerCase().contains(search)) {
+      final playerName = reviews.first.playerName.trim().isEmpty
+          ? 'Player $playerId'
+          : reviews.first.playerName;
+      if (!playerName.toLowerCase().contains(search) &&
+          !playerId.toLowerCase().contains(search)) {
         continue;
       }
 
-      playerList.add({
-        'id': pId,
-        'name': playerName,
-        'reviews': reviews,
-        'completedCount': reviews.where((r) => r.isPublished).length,
-        'pendingCount': reviews.where((r) => r.isPending).length,
-      });
+      final submitted = submittedReviewsNewestFirst(reviews);
+      final latestReview = submitted.firstOrNull;
+      final reviewDate = latestReview?.reviewedAt ?? latestReview?.createdAt;
+      final displayId = playerId.length > 8
+          ? playerId.substring(0, 8)
+          : playerId;
+
+      playerTiles.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: HexgenCard(
+            padding: const EdgeInsets.all(16),
+            onTap: () => _openPlayerReviews(playerId, playerName),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final player = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        CircleAvatar(
+                          radius: 18,
+                          backgroundColor: AppTheme.iceBlue,
+                          foregroundColor: AppTheme.electricBlue,
+                          child: Text(
+                            playerName.characters.first.toUpperCase(),
+                            style: const TextStyle(fontWeight: FontWeight.w900),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                playerName,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppTheme.navyBlue,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'PLAYER #$displayId',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.slateBlue,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    HexgenBadge(
+                      label: '${submitted.length} Submitted',
+                      variant: submitted.isNotEmpty
+                          ? HexgenBadgeVariant.volt
+                          : HexgenBadgeVariant.neutral,
+                      fontSize: 10,
+                    ),
+                  ],
+                );
+
+                final review = Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: AppTheme.electricBlue,
+                    ),
+                    if (latestReview != null) ...[
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Latest submitted review',
+                        textAlign: TextAlign.end,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.slateBlue,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        latestReview.topic.trim().isEmpty
+                            ? 'Video Review'
+                            : latestReview.topic.trim(),
+                        textAlign: TextAlign.end,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.navyBlue,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (reviewDate != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          MaterialLocalizations.of(context).formatMediumDate(
+                            reviewDate.toLocal(),
+                          ),
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppTheme.slateBlue,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ],
+                );
+
+                if (constraints.maxWidth < 240 ||
+                    MediaQuery.textScalerOf(context).scale(15) > 21) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [player, const SizedBox(height: 10), review],
+                  );
+                }
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: player),
+                    const SizedBox(width: 12),
+                    Expanded(child: review),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
     }
 
     return RefreshIndicator(
@@ -566,358 +696,81 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
         physics: const AlwaysScrollableScrollPhysics(
           parent: BouncingScrollPhysics(),
         ),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
         children: [
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              gradient: AppTheme.primaryCtaGradient,
-              borderRadius: BorderRadius.circular(18),
-              boxShadow: [
-                BoxShadow(
-                  color: AppTheme.electricBlue.withValues(alpha: 0.2),
-                  blurRadius: 12,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.2),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.people_rounded,
-                    size: 24,
-                    color: Colors.white,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'PLAYER-WISE REVIEWS & PRACTICE',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.white,
-                          letterSpacing: 0.4,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        'View review history per athlete & assign next practice routines directly.',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: Colors.white.withValues(alpha: 0.9),
-                          height: 1.3,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+          const Padding(
+            padding: EdgeInsets.fromLTRB(2, 4, 2, 10),
+            child: Text(
+              'Players',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+                color: AppTheme.navyBlue,
+              ),
             ),
           ),
-          const SizedBox(height: 14),
           TextField(
             controller: _searchCtrl,
             onChanged: (_) => setState(() {}),
-            style: const TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: AppTheme.navyBlue,
-            ),
+            textInputAction: TextInputAction.search,
             decoration: InputDecoration(
-              hintText: 'Search player name or role...',
+              hintText: 'Search by player name or ID',
               prefixIcon: const Icon(
                 Icons.search_rounded,
                 color: AppTheme.electricBlue,
-                size: 20,
               ),
-              suffixIcon: _searchCtrl.text.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear_rounded, size: 18),
+              suffixIcon: _searchCtrl.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.clear_rounded),
                       onPressed: () {
                         _searchCtrl.clear();
                         setState(() {});
                       },
-                    )
-                  : null,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 11,
+                    ),
+              filled: true,
+              fillColor: Colors.white.withValues(alpha: 0.85),
+              contentPadding: const EdgeInsets.symmetric(vertical: 12),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(20),
+                borderSide: const BorderSide(color: Colors.white, width: 1.2),
               ),
-              isDense: true,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(20),
+                borderSide: const BorderSide(color: AppTheme.electricBlue),
               ),
             ),
           ),
-          const SizedBox(height: 14),
-          if (playerList.isEmpty)
+          const SizedBox(height: 12),
+          if (_loadingReviews && reviewsByPlayer.isEmpty)
+            const Center(child: CircularProgressIndicator())
+          else if (_reviewError != null && reviewsByPlayer.isEmpty)
+            Column(
+              children: [
+                _buildEmptyState(
+                  icon: Icons.cloud_off_outlined,
+                  title: 'Could not load players',
+                  subtitle: _reviewError!,
+                  color: AppTheme.electricBlue,
+                ),
+                TextButton(
+                  onPressed: _loadReviewRequests,
+                  child: const Text('Retry'),
+                ),
+              ],
+            )
+          else if (playerTiles.isEmpty)
             _buildEmptyState(
               icon: Icons.person_search_rounded,
-              title: 'No Athletes Found',
-              subtitle: _searchCtrl.text.isNotEmpty
-                  ? 'No player matches your search query.'
-                  : 'Player submissions & review histories will appear here.',
+              title: search.isEmpty ? 'No players yet' : 'No players found',
+              subtitle: search.isEmpty
+                  ? 'Players appear here after they submit a review request.'
+                  : 'Try a different player name or ID.',
               color: AppTheme.electricBlue,
             )
           else
-            ...playerList.map((player) {
-              final pId = player['id'] as String;
-              final pName = player['name'] as String;
-              final reviews = player['reviews'] as List<CoachReviewRequest>;
-              final completedCount = player['completedCount'] as int;
-              final pendingCount = player['pendingCount'] as int;
-
-              return Container(
-                margin: const EdgeInsets.only(bottom: 14),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppTheme.navyBlue.withValues(alpha: 0.04),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFF8FAFC),
-                        borderRadius:
-                            BorderRadius.vertical(top: Radius.circular(18)),
-                      ),
-                      child: Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 20,
-                            backgroundColor: AppTheme.iceBlue,
-                            child: Text(
-                              pName.isNotEmpty ? pName[0].toUpperCase() : 'P',
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w900,
-                                color: AppTheme.electricBlue,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  pName,
-                                  style: const TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppTheme.navyBlue,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Player ID: ${pId.length > 8 ? pId.substring(0, 8) : pId} • ${reviews.length} Submissions',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: AppTheme.slateBlue,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: pendingCount > 0
-                                  ? const Color(0xFFFEF3C7)
-                                  : AppTheme.iceBlue,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              pendingCount > 0
-                                  ? '$pendingCount PENDING'
-                                  : '$completedCount REVIEWED',
-                              style: TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w800,
-                                color: pendingCount > 0
-                                    ? const Color(0xFFD97706)
-                                    : AppTheme.electricBlue,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Divider(height: 1, color: Color(0xFFE2E8F0)),
-                    if (reviews.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.all(14),
-                        child: Text(
-                          'No review requests submitted by this player yet.',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: AppTheme.slateBlue,
-                          ),
-                        ),
-                      )
-                    else
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'REVIEW HISTORY & FEEDBACK',
-                              style: TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.5,
-                                color: AppTheme.slateBlue,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            ...reviews.map((req) {
-                              return InkWell(
-                                onTap: () => _openRequestFeedbackStudio(req),
-                                borderRadius: BorderRadius.circular(12),
-                                child: Container(
-                                  margin: const EdgeInsets.only(bottom: 8),
-                                  padding: const EdgeInsets.all(10),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF8FAFC),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: const Color(0xFFE2E8F0),
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceBetween,
-                                        children: [
-                                          Flexible(
-                                            child: Text(
-                                              req.topic.isNotEmpty
-                                                  ? req.topic
-                                                  : 'Video Review',
-                                              style: const TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w800,
-                                                color: AppTheme.navyBlue,
-                                              ),
-                                            ),
-                                          ),
-                                          Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  horizontal: 6,
-                                                  vertical: 2,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: req.isPublished
-                                                      ? const Color(0xFFECFDF5)
-                                                      : const Color(0xFFFEF3C7),
-                                                  borderRadius:
-                                                      BorderRadius.circular(6),
-                                                ),
-                                                child: Text(
-                                                  req.status.toUpperCase(),
-                                                  style: TextStyle(
-                                                    fontSize: 8.5,
-                                                    fontWeight: FontWeight.w900,
-                                                    color: req.isPublished
-                                                        ? const Color(
-                                                            0xFF059669)
-                                                        : const Color(
-                                                            0xFFD97706),
-                                                  ),
-                                                ),
-                                              ),
-                                              const SizedBox(width: 4),
-                                              const Icon(
-                                                Icons.chevron_right_rounded,
-                                                size: 16,
-                                                color: AppTheme.slateBlue,
-                                              ),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
-                                      if (req.focus != null &&
-                                          req.focus!.trim().isNotEmpty) ...[
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          'Focus: ${req.focus}',
-                                          style: const TextStyle(
-                                            fontSize: 11,
-                                            color: AppTheme.slateBlue,
-                                          ),
-                                        ),
-                                      ],
-                                      if (req.drill != null &&
-                                          req.drill!.trim().isNotEmpty) ...[
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          'Recommended Practice: ${req.drill}',
-                                          style: const TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                            color: AppTheme.electricBlue,
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                              );
-                            }),
-                          ],
-                        ),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                      child: HexgenButton(
-                        text: 'ASSIGN NEXT PRACTICE ROUTINE',
-                        icon: Icons.fitness_center_rounded,
-                        isOutlined: true,
-                        height: 38,
-                        fontSize: 11,
-                        onPressed: () {
-                          _openDispatchDrillSheet(
-                            targetAthleteId: pId,
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
+            ...playerTiles,
         ],
       ),
     );
@@ -960,6 +813,19 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
   }
 
   // ── Top Bar (Clean & Compact, No Overflow, Logout in Profile) ─────────────
+  Future<void> _refreshNotificationBadge() async {
+    final token = _accessToken;
+    if (token == null || token.isEmpty) return;
+    try {
+      final page = await _reviewApi.fetchCoachNotifications(token);
+      if (mounted && _accessToken == token) {
+        setState(() => _unreadNotificationCount = page.unreadCount);
+      }
+    } catch (_) {
+      // Keep the last count if notifications are temporarily unavailable.
+    }
+  }
+
   Widget _buildTopBar() {
     final badgeLabel = _profile.certifications.isNotEmpty
         ? _profile.certifications.first
@@ -1012,6 +878,37 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
             ),
           ),
           const SizedBox(width: 8),
+          if (_accessToken?.trim().isNotEmpty == true)
+            IconButton(
+              tooltip: 'Notifications',
+              icon: Badge.count(
+                count: _unreadNotificationCount,
+                isLabelVisible: _unreadNotificationCount > 0,
+                child: const Icon(
+                  Icons.notifications_none_rounded,
+                  color: AppTheme.navyBlue,
+                ),
+              ),
+              onPressed: () async {
+                final openProfile = await Navigator.of(context).push<bool>(
+                  MaterialPageRoute(
+                    builder: (_) => CoachNotificationsScreen(
+                      api: _reviewApi,
+                      token: _accessToken!,
+                    ),
+                  ),
+                );
+                if (!mounted) return;
+                _refreshNotificationBadge();
+                if (openProfile == true) {
+                  setState(() => _currentIndex = 2);
+                  final updated = await showEditAboutCoachSheet(context, _profile);
+                  if (mounted && updated != null) {
+                    await _saveUpdatedProfile(updated, syncToCloud: true);
+                  }
+                }
+              },
+            ),
           // Coach Avatar -> Profile Tab (where full logout is located)
           GestureDetector(
             onTap: () => setState(() => _currentIndex = 3),
@@ -1200,8 +1097,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
             const SizedBox(height: 12),
           ],
 
-          // ── 2. Live AI HUD Banner ────────────────────────────────────────────
-          _buildCoachLiveHudBanner(pendingRequests),
+          _buildReviewBanner(pendingRequests.firstOrNull),
           const SizedBox(height: 12),
 
           // ── 3. Telemetry KPI Snapshot Bar ────────────────────────────────────
@@ -1369,16 +1265,15 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
               ),
             )
           else if (_requestsSubTab == 0) ...[
-            if (pendingRequests.isEmpty)
-              _buildEmptyState(
-                icon: Icons.done_all_rounded,
-                title: 'Review Queue Clear!',
-                subtitle: _reviewApi.isConfigured
-                    ? 'No pending player requests for this coach right now.'
-                    : 'Connect REVIEW_COACH_UUID and REVIEW_DEMO_KEY to fetch live requests.',
-                color: const Color(0xFF10B981),
-              )
-            else
+            if (pendingRequests.isEmpty) ...[
+              if (_reviewApi.isConfigured && _reviewError == null)
+                _buildEmptyState(
+                  icon: Icons.pending_actions_rounded,
+                  title: 'No pending reviews',
+                  subtitle: 'New player requests will appear here.',
+                  color: AppTheme.electricBlue,
+                ),
+            ] else
               ...pendingRequests.asMap().entries.map((entry) {
                 return _buildLiveReviewRequestCard(entry.key, entry.value);
               }),
@@ -1401,29 +1296,20 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
     );
   }
 
-  // ── Quick Live Session HUD Action Banner ───────────────────────────────────
-  Widget _buildCoachLiveHudBanner(List<CoachReviewRequest> pendingRequests) {
-    final hasPending = pendingRequests.isNotEmpty;
-    final nextReq = hasPending ? pendingRequests.first : null;
-
-    final badgeText = hasPending
-        ? '⚡ NEXT UP IN QUEUE • ${pendingRequests.length} PENDING'
-        : '✓ ALL REVIEWS COMPLETED';
-    final titleText = hasPending
-        ? '${nextReq!.playerName} • ${nextReq.topic}'
-        : 'Review Queue Clear';
-    final subtitleText = hasPending
-        ? (nextReq!.location.isNotEmpty
-            ? nextReq.location
-            : nextReq.question)
-        : 'All athlete submissions reviewed.';
-    final buttonText = hasPending
-        ? 'Review ${nextReq!.playerName.split(" ").first} ⚡'
-        : 'Browse Athletes ⚡';
+  Widget _buildReviewBanner(CoachReviewRequest? nextRequest) {
+    final isSubmitted = _requestsSubTab == 1;
+    final request = isSubmitted ? null : nextRequest;
+    final topic = request?.topic.trim() ?? '';
+    final subtitle = request == null
+        ? ''
+        : request.location.isNotEmpty
+        ? request.location
+        : request.question;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 2),
       padding: const EdgeInsets.all(16),
+      constraints: BoxConstraints(minHeight: request == null ? 130 : 0),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           colors: [Color(0xFF0038B8), Color(0xFF0057FF), Color(0xFF00D4FF)],
@@ -1441,83 +1327,110 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
       ),
       child: Row(
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.25),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    badgeText,
+          if (request == null)
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isSubmitted ? 'Submitted Reviews' : 'Player Feedback',
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 10,
+                      fontSize: 17,
                       fontWeight: FontWeight.w900,
-                      letterSpacing: 0.5,
                     ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  titleText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w900,
-                    height: 1.2,
+                  const SizedBox(height: 4),
+                  Text(
+                    isSubmitted
+                        ? 'View the feedback you’ve shared with players.'
+                        : 'Review player clips and share coaching feedback.',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      fontSize: 12,
+                      height: 1.4,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  subtitleText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.9),
-                    fontSize: 11,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                GestureDetector(
-                  onTap: () {
-                    if (hasPending && nextReq != null) {
-                      _openRequestFeedbackStudio(nextReq);
-                    } else {
-                      setState(() => _currentIndex = 1);
-                    }
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                ],
+              ),
+            )
+          else
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(16),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.1),
-                          blurRadius: 6,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
+                      color: Colors.white.withValues(alpha: 0.25),
+                      borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      buttonText,
+                      'NEXT REVIEW',
                       style: const TextStyle(
-                        color: AppTheme.electricBlue,
+                        color: Colors.white,
+                        fontSize: 10,
                         fontWeight: FontWeight.w900,
-                        fontSize: 12,
+                        letterSpacing: 0.5,
                       ),
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 8),
+                  Text(
+                    topic.isEmpty
+                        ? request.playerName
+                        : '${request.playerName} • $topic',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w900,
+                      height: 1.2,
+                    ),
+                  ),
+                  if (subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.9),
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  GestureDetector(
+                    onTap: () => _openRequestFeedbackStudio(request),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.1),
+                            blurRadius: 6,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: Text(
+                        'Open review',
+                        style: const TextStyle(
+                          color: AppTheme.electricBlue,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
           const SizedBox(width: 10),
           Container(
             width: 72,
@@ -1530,7 +1443,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
             ),
             child: Center(
               child: Text(
-                hasPending ? '🏏' : '🏆',
+                request == null ? '🏆' : '🏏',
                 style: const TextStyle(fontSize: 34),
               ),
             ),
@@ -1561,15 +1474,18 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
         ],
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _buildKpiItem('QUEUE', '$pending', 'Clips', const Color(0xFFEF4444)),
+          Expanded(
+            child: _buildKpiItem('QUEUE', '$pending', 'Clips', const Color(0xFFEF4444)),
+          ),
           Container(width: 1, height: 32, color: const Color(0xFFE2E8F0)),
-          _buildKpiItem('REVIEWED', '$reviewed', 'Done', const Color(0xFF10B981)),
+          Expanded(
+            child: _buildKpiItem('REVIEWED', '$reviewed', 'Done', const Color(0xFF10B981)),
+          ),
           Container(width: 1, height: 32, color: const Color(0xFFE2E8F0)),
-          _buildKpiItem('ATHLETES', '$athletes', 'Active', const Color(0xFF0057FF)),
-          Container(width: 1, height: 32, color: const Color(0xFFE2E8F0)),
-          _buildKpiItem('SCORE', '4.9★', 'Top Coach', const Color(0xFFF59E0B)),
+          Expanded(
+            child: _buildKpiItem('ATHLETES', '$athletes', 'Active', const Color(0xFF0057FF)),
+          ),
         ],
       ),
     );
@@ -1828,9 +1744,9 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF0FDF4),
+                  color: const Color(0xFFF1F5F9),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFF86EFAC)),
+                  border: Border.all(color: AppTheme.cardBorderColor),
                 ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1838,7 +1754,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                     const Icon(
                       Icons.format_quote_rounded,
                       size: 15,
-                      color: Color(0xFF10B981),
+                      color: AppTheme.slateBlue,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
@@ -1849,7 +1765,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                         style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
-                          color: Color(0xFF065F46),
+                          color: AppTheme.navyBlue,
                           height: 1.3,
                         ),
                       ),
@@ -1892,12 +1808,19 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
               ),
             ],
             const SizedBox(height: 12),
-            HexgenButton(
-              text: 'VIEW PUBLISHED FEEDBACK',
-              isOutlined: true,
-              height: 38,
-              fontSize: 10.5,
-              onPressed: () => _openRequestFeedbackStudio(req),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 72),
+                child: HexgenButton(
+                  text: 'View',
+                  isOutlined: true,
+                  isFullWidth: false,
+                  height: 48,
+                  fontSize: 11,
+                  onPressed: () => _openRequestFeedbackStudio(req),
+                ),
+              ),
             ),
           ],
         ),
@@ -2044,58 +1967,34 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                       Positioned(
                         top: 10,
                         right: 12,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            InkWell(
-                              onTap: () => _pickAndUploadProfileImage(isCover: true),
+                        child: InkWell(
+                          onTap: () => _pickAndUploadProfileImage(isCover: true),
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.25),
                               borderRadius: BorderRadius.circular(10),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.25),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: const Row(
-                                  children: [
-                                    Icon(Icons.photo_camera_rounded,
-                                        size: 12, color: Colors.white),
-                                    SizedBox(width: 4),
-                                    Text(
-                                      'COVER',
-                                      style: TextStyle(
-                                        fontSize: 8.5,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.white,
-                                        letterSpacing: 0.4,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
                             ),
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.18),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                _profile.isCloudSynced
-                                    ? 'CLOUD SYNCED'
-                                    : 'LOCAL PROFILE',
-                                style: const TextStyle(
-                                  fontSize: 8.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white,
-                                  letterSpacing: 0.4,
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.photo_camera_rounded,
+                                    size: 12, color: Colors.white),
+                                SizedBox(width: 4),
+                                Text(
+                                  'COVER',
+                                  style: TextStyle(
+                                    fontSize: 8.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                    letterSpacing: 0.4,
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
-                          ],
+                          ),
                         ),
                       ),
                     ],
@@ -2382,7 +2281,7 @@ class _CoachDashboardScreenState extends State<CoachDashboardScreen> {
                 Text(
                   _profile.aboutBio.trim().isNotEmpty
                       ? _profile.aboutBio
-                      : 'No bio added yet. Tap Fill to share your coaching background and philosophy.',
+                      : 'No bio added yet.',
                   style: TextStyle(
                     fontSize: 11.5,
                     color: _profile.aboutBio.trim().isNotEmpty

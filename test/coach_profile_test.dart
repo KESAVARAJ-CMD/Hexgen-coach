@@ -298,7 +298,8 @@ void main() {
       await tester.tap(signInFinder);
       await tester.pumpAndSettle();
 
-      expect(capturedLogin, {'phone': '9876543210', 'pin': '1234'});
+      expect(capturedLogin!['phone'], '9876543210');
+      expect(capturedLogin!['pin'], '1234');
       expect(find.byType(CoachDashboardScreen), findsOneWidget);
 
       await tester.tap(find.text('Profile'));

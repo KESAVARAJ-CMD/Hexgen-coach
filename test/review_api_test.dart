@@ -148,6 +148,136 @@ void main() {
     );
   });
 
+  testWidgets('Player details show only submitted reviews, latest first', (
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var queueFetches = 0;
+    final api = ReviewApi(
+      client: MockClient((request) async {
+        if (request.url.path != '/api/v1/coach/review-requests') {
+          return http.Response('{}', 404);
+        }
+        queueFetches++;
+        return http.Response(
+          jsonEncode({
+            'items': [
+              {
+                'id': _testRequestId,
+                'player_id': 1,
+                'player_name': 'Seenu',
+                'topic': 'Footwork',
+                'status': 'pending',
+              },
+              {
+                'id': 'created-date-fallback',
+                'player_id': 1,
+                'player_name': 'Seenu',
+                'topic': 'Follow-through',
+                'status': 'published',
+                'created_at': '2026-12-10T10:00:00Z',
+              },
+              {
+                'id': 'undated-review',
+                'player_id': 1,
+                'player_name': 'Seenu',
+                'topic': 'Grip',
+                'status': 'published',
+              },
+              {
+                'id': 'oldest-dated-review',
+                'player_id': 1,
+                'player_name': 'Seenu',
+                'topic': 'Stance',
+                'status': 'published',
+                'created_at': '2026-12-03T10:00:00Z',
+                'reviewed_at': '2026-12-08T10:00:00Z',
+              },
+              {
+                'id': 'other-player-published-review',
+                'player_id': 2,
+                'player_name': 'Seenu',
+                'topic': 'Bowling pace',
+                'status': 'published',
+                'reviewed_at': '2026-12-16T10:00:00Z',
+              },
+              {
+                'id': 'latest-published-review',
+                'player_id': 1,
+                'player_name': 'Seenu',
+                'topic': 'Balance',
+                'status': 'published',
+                'focus': 'Front foot placement',
+                'created_at': '2026-12-01T10:00:00Z',
+                'reviewed_at': '2026-12-15T10:00:00Z',
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+      baseUrl: 'https://api.example.com',
+      coachId: _testCoachUuid,
+      demoKey: 'secret-demo-key',
+    );
+    addTearDown(api.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CoachDashboardScreen(initialIndex: 1, reviewApi: api),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Seenu'), findsNWidgets(2));
+    expect(find.text('1 PENDING'), findsNothing);
+    expect(find.text('4 SUBMITTED'), findsOneWidget);
+    expect(find.text('Latest submitted review'), findsNWidgets(2));
+    expect(find.text('Balance'), findsOneWidget);
+    expect(find.text('Follow-through'), findsNothing);
+    final playerId = find.text('PLAYER #1');
+    final submittedCount = tester.getTopLeft(find.text('4 SUBMITTED'));
+    final latestTopic = tester.getTopLeft(find.text('Balance'));
+    expect(submittedCount.dy, greaterThan(tester.getTopLeft(playerId).dy));
+    expect(latestTopic.dx, greaterThan(tester.getTopLeft(playerId).dx));
+    expect(submittedCount.dx, lessThan(latestTopic.dx));
+    await tester.tap(playerId);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TabBar), findsNothing);
+    expect(find.text('Submitted (4)'), findsOneWidget);
+    expect(find.text('Footwork'), findsNothing);
+    expect(find.text('Bowling pace'), findsNothing);
+    expect(find.text('Focus: Front foot placement'), findsOneWidget);
+
+    final reviewTitles = [
+      'Balance',
+      'Follow-through',
+      'Stance',
+      'Grip',
+    ].map(find.text).toList();
+    final topOffsets = [
+      for (final title in reviewTitles) tester.getTopLeft(title).dy,
+    ];
+    for (var index = 1; index < topOffsets.length; index++) {
+      expect(topOffsets[index], greaterThan(topOffsets[index - 1]));
+    }
+
+    await tester.binding.setSurfaceSize(null);
+    await tester.pumpAndSettle();
+    await tester.tap(reviewTitles.first);
+    await tester.pumpAndSettle();
+    final studio = tester.widget<CoachFeedbackStudioScreen>(
+      find.byType(CoachFeedbackStudioScreen),
+    );
+    expect(studio.requestId, 'latest-published-review');
+    expect(find.text('PUBLISHED FEEDBACK REPORT'), findsOneWidget);
+    expect(find.text('PUBLISH & SEND REPORT TO ATHLETE'), findsNothing);
+    expect(queueFetches, 1);
+  });
+
   testWidgets('CoachDashboardScreen opens full CoachFeedbackStudioScreen with real data and submits reply', (
     WidgetTester tester,
   ) async {
@@ -184,6 +314,7 @@ void main() {
             ],
           }),
           200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
         );
       }
       if (request.method == 'POST' &&
@@ -213,6 +344,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('PENDING QUEUE (1)'), findsOneWidget);
+    expect(find.text('NEXT REVIEW'), findsOneWidget);
     expect(find.text('Seenu'), findsOneWidget);
     expect(find.text('Footwork'), findsOneWidget);
 
@@ -227,6 +359,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(CoachFeedbackStudioScreen), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(414, 736));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpAndSettle();
     expect(find.text('Target: Seenu • PLAYER #1'), findsOneWidget);
     expect(find.text('NO SESSION VIDEO ATTACHED'), findsOneWidget);
     expect(find.text('BIOMECHANICAL FORM CHECKLIST'), findsOneWidget);
@@ -237,6 +372,89 @@ void main() {
     expect(find.text('AI POSE TELEMETRY SUGGESTIONS'), findsNothing);
     expect(find.textContaining('Arjun Kumar'), findsNothing);
 
+    Future<void> tapVisible(Finder finder) async {
+      await Scrollable.ensureVisible(tester.element(finder), alignment: 0.3);
+      await tester.pumpAndSettle();
+      await tester.tap(finder.hitTestable());
+      await tester.pumpAndSettle();
+    }
+
+    final finishFilter = find.widgetWithText(ChoiceChip, 'FINISH');
+    await tester.scrollUntilVisible(
+      finishFilter,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tapVisible(finishFilter);
+    expect(find.text('FOLLOW-THROUGH & FINISH'), findsOneWidget);
+    expect(find.text('INITIAL STANCE & GRIP'), findsNothing);
+
+    final pass = find.widgetWithText(ChoiceChip, 'PASS');
+    await tapVisible(pass);
+    expect(find.text('1/6 ALIGNED • 17%'), findsOneWidget);
+
+    final cue = find.widgetWithText(ChoiceChip, 'BOTTOM HAND DOMINANT');
+    await tapVisible(cue);
+    expect(find.text('0/6 ALIGNED • 0%'), findsOneWidget);
+
+    final expandAll = find.text('Expand All');
+    final collapseAll = find.text('Collapse All');
+    await tapVisible(expandAll);
+    expect(pass, findsNWidgets(6));
+    expect(tester.widget<ChoiceChip>(cue).selected, isTrue);
+    await tapVisible(collapseAll);
+    expect(pass, findsNothing);
+    expect(cue, findsNothing);
+    expect(find.textContaining('BOTTOM HAND DOMINANT'), findsOneWidget);
+    await tapVisible(expandAll);
+    expect(tester.widget<ChoiceChip>(cue).selected, isTrue);
+    expect(find.text('0/6 ALIGNED • 0%'), findsOneWidget);
+    await tapVisible(collapseAll);
+
+    final jointLabel = find.text('Head Position');
+    await tester.scrollUntilVisible(
+      jointLabel,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    final jointButton = find.byWidgetPredicate(
+      (widget) =>
+          widget is Semantics &&
+          widget.properties.label == 'Head Position' &&
+          widget.properties.button == true,
+    );
+    expect(tester.getSize(jointButton).height, greaterThanOrEqualTo(56));
+    expect(tester.widget<Semantics>(jointButton).properties.value, 'ALIGNED');
+    for (final status in ['WATCH', 'FLAW', 'ALIGNED', 'WATCH', 'FLAW']) {
+      await tapVisible(jointLabel);
+      expect(tester.widget<Semantics>(jointButton).properties.value, status);
+    }
+
+    final shot = find.widgetWithText(FilterChip, 'Straight Drive');
+    final pullShot = find.widgetWithText(FilterChip, 'Pull Shot');
+    await tester.scrollUntilVisible(
+      shot,
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.byType(FilterChip), findsNWidgets(18));
+    expect(find.text('Drives & defense'), findsOneWidget);
+    expect(find.text('Cuts & short ball'), findsOneWidget);
+    await tapVisible(shot);
+    expect(tester.widget<FilterChip>(shot).selected, isTrue);
+    expect(find.text('1 Selected'), findsOneWidget);
+    await tapVisible(pullShot);
+    expect(tester.widget<FilterChip>(pullShot).selected, isTrue);
+    expect(find.text('2 Selected'), findsOneWidget);
+
+    await tapVisible(find.text('Clear selection'));
+    expect(find.text('0 Selected'), findsOneWidget);
+    expect(tester.widget<FilterChip>(shot).selected, isFalse);
+    expect(tester.widget<FilterChip>(pullShot).selected, isFalse);
+    await tapVisible(shot);
+
+    await tester.binding.setSurfaceSize(null);
+    await tester.pumpAndSettle();
     final focusFieldFinder = find.widgetWithText(
       TextField,
       'Primary focus & correction (required)...',
@@ -257,17 +475,25 @@ void main() {
       'Keep your head still over the ball',
     );
 
-    final drillFieldFinder = find.widgetWithText(
+    const videoUrl = 'https://youtube.com/watch?v=abc123XYZ45';
+    const videoNote = 'Watch the lead elbow during the follow-through.';
+    final youtubeField = find.widgetWithText(
       TextField,
-      'Enter custom drill or reps (e.g., 3x20 shadow footwork steps)...',
+      'https://youtube.com/watch?v=... (optional)',
     );
     await tester.scrollUntilVisible(
-      drillFieldFinder,
+      youtubeField,
       250,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    await tester.enterText(drillFieldFinder, 'Shadow footwork ladder');
+    expect(find.text('SELECT DRILL PRESET'), findsNothing);
+    expect(find.text('RECOMMENDED DRILL ROUTINE'), findsNothing);
+    await tester.enterText(youtubeField, videoUrl);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Why are you sharing this video?'),
+      videoNote,
+    );
 
     final submitFinder = find.text('PUBLISH & SEND REPORT TO ATHLETE');
     await tester.ensureVisible(submitFinder);
@@ -278,8 +504,40 @@ void main() {
     expect(postedPayload, isNotNull);
     expect(postedPayload!['strength'], 'Quick front-foot trigger');
     expect(postedPayload!['focus'], 'Keep your head still over the ball');
-    expect(postedPayload!['drill'], 'Shadow footwork ladder');
+    expect(postedPayload!['drill'], 'Video: $videoUrl');
     expect(postedPayload!['notes'], contains('Coach Rating: 4.8/5.0'));
+    expect(
+      postedPayload!['notes'],
+      contains('FOLLOW-THROUGH & FINISH: REVIEW (BOTTOM HAND DOMINANT)'),
+    );
+    final notes = postedPayload!['notes'] as String;
+    expect(notes, contains('Video note: $videoNote'));
+    expect(notes, contains('Key Joints:\n• Head Position: FLAW'));
+    expect(
+      notes,
+      contains('Joint Focus (Head Position): Needs subtle monitoring during stance.'),
+    );
+    expect(
+      notes,
+      contains('Joint Flaw (Head Position): Pronounced error detected at impact.'),
+    );
+    expect(
+      notes.split('\n').where((line) => line.startsWith('Recommended Shots: ')),
+      ['Recommended Shots: Straight Drive'],
+    );
+    expect(
+      notes,
+      contains(
+        'Suggested Shot (Pull Shot): Roll wrists at impact point to keep ball '
+        'down; pivot firmly on back foot.',
+      ),
+    );
+    expect(
+      postedPayload!['notes'],
+      contains(
+        'Present full face of the bat beneath eye line; maintain vertical blade path.',
+      ),
+    );
 
     expect(find.byType(CoachDashboardScreen), findsOneWidget);
     await tester.scrollUntilVisible(
@@ -289,6 +547,17 @@ void main() {
     );
     expect(find.text('PENDING QUEUE (0)'), findsOneWidget);
     expect(find.text('SUBMITTED (1)'), findsOneWidget);
+    expect(find.text('No pending reviews'), findsOneWidget);
+    expect(find.text('🏆'), findsOneWidget);
+    expect(find.text('NEXT REVIEW'), findsNothing);
+    expect(find.textContaining('Browse Athletes'), findsNothing);
+
+    await tester.ensureVisible(find.text('SUBMITTED (1)'));
+    await tester.tap(find.text('SUBMITTED (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Submitted Reviews'), findsOneWidget);
+    expect(find.text('🏆'), findsOneWidget);
+    expect(find.text('Open review'), findsNothing);
   });
 
   testWidgets('CoachFeedbackStudioScreen loads signed R2 video playback URL when video_path is set', (

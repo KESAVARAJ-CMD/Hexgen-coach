@@ -82,6 +82,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   // ── Biomechanical Categories for Checklist ──
   final List<String> _postureCategories = ['ALL', 'STANCE', 'TRIGGER', 'HEAD', 'STRIDE', 'IMPACT', 'FINISH'];
   String _selectedCategory = 'ALL';
+  final Set<String> _expandedPosturePhases = {};
 
   // 6-Phase Comprehensive Biomechanical Posture Verification Matrix with detailed metadata
   final Map<String, Map<String, dynamic>> _postureVerification = {
@@ -179,10 +180,8 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
 
   final Set<String> _selectedShots = {'Cover Drive', 'Straight Drive'};
 
-  // Selected drill & YouTube reference link
-  String? _selectedDrill = '6 Slow Shadow Drives with High Elbow Focus';
-  late TextEditingController _drillCtrl;
   late TextEditingController _youtubeUrlCtrl;
+  final _videoNoteCtrl = TextEditingController();
 
   // Snapped Frame from Video (Real PNG Bytes or template fallback)
   bool _hasSnappedFrame = false;
@@ -323,19 +322,16 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
       _hasReferenceImage = false;
       _referenceImageUrl = '';
       _referenceImageLabel = '';
-      _selectedDrill = null;
 
       if (_isReadOnly) {
         _strengthCtrl = TextEditingController(text: liveReq.strength ?? '');
         _focusCtrl = TextEditingController(text: liveReq.focus ?? '');
         _notesCtrl = TextEditingController(text: liveReq.notes ?? '');
-        _drillCtrl = TextEditingController(text: liveReq.drill ?? '');
         _youtubeUrlCtrl = TextEditingController();
       } else {
         _strengthCtrl = TextEditingController();
         _focusCtrl = TextEditingController();
         _notesCtrl = TextEditingController();
-        _drillCtrl = TextEditingController();
         _youtubeUrlCtrl = TextEditingController();
       }
 
@@ -352,7 +348,6 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
       _notesCtrl = TextEditingController(
         text: '• Impact Phase: Head must remain locked vertically over ball.\n• Follow-through: Do not pull bottom hand across prematurely.',
       );
-      _drillCtrl = TextEditingController(text: _selectedDrill ?? '');
       _youtubeUrlCtrl = TextEditingController(
         text: 'https://youtu.be/cricket_high_elbow_drive_drill',
       );
@@ -389,7 +384,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
     _strengthCtrl.dispose();
     _focusCtrl.dispose();
     _notesCtrl.dispose();
-    _drillCtrl.dispose();
+    _videoNoteCtrl.dispose();
     _youtubeUrlCtrl.dispose();
     _recordingTimer?.cancel();
     try {
@@ -588,7 +583,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   }
 
   String _buildLiveNotesPayload() {
-    final baseNotes = _notesCtrl.text.trim();
+    final baseNotes = _buildCoachNotes();
     final buffer = StringBuffer();
     if (baseNotes.isNotEmpty) {
       buffer.writeln(baseNotes);
@@ -627,14 +622,18 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
     return _clampText(buffer.toString().trim(), 10000);
   }
 
-  String _buildDrillPayload() {
-    final drillText = _drillCtrl.text.trim();
-    final youtubeText = _youtubeUrlCtrl.text.trim();
-    final combined = [
-      if (drillText.isNotEmpty) drillText,
-      if (youtubeText.isNotEmpty) 'Video: $youtubeText',
-    ].join(' • ');
-    return _clampText(combined, 5000);
+  String _buildCoachNotes() {
+    final notes = _notesCtrl.text.trim();
+    final videoNote = _videoNoteCtrl.text.trim();
+    return [
+      if (notes.isNotEmpty) notes,
+      if (videoNote.isNotEmpty) 'Video note: $videoNote',
+    ].join('\n\n');
+  }
+
+  String _buildVideoLinkPayload() {
+    final url = _youtubeUrlCtrl.text.trim();
+    return url.isEmpty ? '' : _clampText('Video: $url', 5000);
   }
 
   Future<void> _submitReport() async {
@@ -725,7 +724,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
           strength: _clampText(_strengthCtrl.text.trim(), 5000),
           focus: focus,
           notes: _buildLiveNotesPayload(),
-          drill: _buildDrillPayload(),
+          drill: _buildVideoLinkPayload(),
           audioPath: audioPath,
           audioDurationSeconds: audioDurationSeconds,
           snapFramePath: snapFramePath,
@@ -757,7 +756,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
       rating: _rating,
       strength: _strengthCtrl.text.trim(),
       focus: _focusCtrl.text.trim(),
-      note: _notesCtrl.text.trim(),
+      note: _buildCoachNotes(),
       checklist: _postureVerification.map(
         (k, v) => MapEntry(k, '${v['status'] ?? 'CHECK'}${v['reason'] != null ? ' (${v['reason']})' : ''}'),
       ),
@@ -765,7 +764,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
       referenceImage: _hasReferenceImage ? _referenceImageUrl : null,
       voiceNoteDuration: _hasRecordedMemo ? _formatDuration(Duration(seconds: _memoLength)) : null,
       voiceNotePath: _recordedAudioPath,
-      drill: _buildDrillPayload(),
+      drill: _buildVideoLinkPayload(),
       snappedBytes: _snappedBytes,
       referenceBytes: _pickedReferenceBytes,
     );
@@ -853,8 +852,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
                               _buildObservationsCard(),
                               const SizedBox(height: 16),
 
-                              // ── 10. Assign Practice Drill ────────────────────────────────────
-                              _buildDrillSelectionCard(),
+                              _buildVideoReferenceCard(),
                               const SizedBox(height: 20),
                             ],
                           ],
@@ -1742,15 +1740,66 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
     );
   }
 
-  // ── 4. Form Checklist by Position (Professional Biomechanical Checklist) ──
-  Widget _buildPostureVerificationMatrixSection() {
-    final okCount = _postureVerification.values.where((v) => v['status'] == 'OK').length;
-    final totalCount = _postureVerification.length;
-    final scorePercent = ((okCount / totalCount) * 100).round();
+  Widget _buildSelectionHeader({
+    required IconData icon,
+    required String title,
+    required String summary,
+    required String description,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 20, color: AppTheme.electricBlue),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.navyBlue,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          description,
+          style: const TextStyle(fontSize: 13, color: AppTheme.slateBlue),
+        ),
+        const SizedBox(height: 8),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: AppTheme.iceBlue,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Text(
+              summary,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: AppTheme.navyBlue,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
-    final filteredPhases = _selectedCategory == 'ALL'
-        ? _postureVerification.keys.toList()
-        : _postureVerification.keys.where((k) => _postureVerification[k]!['category'] == _selectedCategory).toList();
+  Widget _buildPostureVerificationMatrixSection() {
+    final okCount = _postureVerification.values
+        .where((data) => data['status'] == 'OK')
+        .length;
+    final totalCount = _postureVerification.length;
+    final scorePercent = (okCount / totalCount * 100).round();
+    final showAll = _selectedCategory == 'ALL';
 
     return HexgenCard(
       hasGlow: true,
@@ -1758,349 +1807,216 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header with Overall Score Summary
-          Row(
+          _buildSelectionHeader(
+            icon: Icons.checklist_rtl_rounded,
+            title: 'BIOMECHANICAL FORM CHECKLIST',
+            summary: '$okCount/$totalCount ALIGNED • $scorePercent%',
+            description:
+                'Check the kinetic chain from initial stance to ball impact '
+                'and finish. Open a phase to record its status and cue.',
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
             children: [
-              const Expanded(
-                child: Row(
-                  children: [
-                    Icon(Icons.checklist_rtl_rounded, size: 17, color: AppTheme.electricBlue),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'BIOMECHANICAL FORM CHECKLIST',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
-                          color: AppTheme.navyBlue,
-                          letterSpacing: 0.3,
+              for (final category in _postureCategories)
+                ChoiceChip(
+                  label: Text(category),
+                  selected: _selectedCategory == category,
+                  onSelected: (_) => setState(() {
+                    if (_selectedCategory != category && category != 'ALL') {
+                      _expandedPosturePhases.addAll(
+                        _postureVerification.entries
+                            .where((phase) => phase.value['category'] == category)
+                            .map((phase) => phase.key),
+                      );
+                    }
+                    _selectedCategory = category;
+                  }),
+                  materialTapTargetSize: MaterialTapTargetSize.padded,
+                  selectedColor: AppTheme.iceBlue,
+                ),
+            ],
+          ),
+          Wrap(
+            spacing: 4,
+            children: [
+              TextButton(
+                onPressed: showAll && _expandedPosturePhases.length == totalCount
+                    ? null
+                    : () => setState(() {
+                          _selectedCategory = 'ALL';
+                          _expandedPosturePhases.addAll(_postureVerification.keys);
+                        }),
+                child: const Text('Expand All'),
+              ),
+              TextButton(
+                onPressed: _expandedPosturePhases.isEmpty
+                    ? null
+                    : () => setState(_expandedPosturePhases.clear),
+                child: const Text('Collapse All'),
+              ),
+            ],
+          ),
+          for (final phase in _postureVerification.entries)
+            if (showAll || phase.value['category'] == _selectedCategory)
+              _buildPosturePhase(phase.key, phase.value),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPosturePhase(String phase, Map<String, dynamic> data) {
+    final expanded = _expandedPosturePhases.contains(phase);
+    final status = data['status'] as String?;
+    final reason = data['reason'] as String?;
+    final (statusLabel, statusColor) = switch (status) {
+      'OK' => ('Pass', const Color(0xFF0F766E)),
+      'CHECK' => ('Review', const Color(0xFF92400E)),
+      _ => ('Pending', AppTheme.slateBlue),
+    };
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: const BorderSide(color: AppTheme.cardBorderColor),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              expanded: expanded,
+              child: InkWell(
+                onTap: () => setState(() {
+                  if (expanded) {
+                    _expandedPosturePhases.remove(phase);
+                  } else {
+                    _expandedPosturePhases.add(phase);
+                  }
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              phase,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.navyBlue,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 2,
+                              children: [
+                                Text(
+                                  data['phase'] as String,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: AppTheme.slateBlue,
+                                  ),
+                                ),
+                                Text(
+                                  statusLabel,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: statusColor,
+                                  ),
+                                ),
+                                if (reason != null && reason.isNotEmpty)
+                                  Text(
+                                    reason,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: AppTheme.slateBlue,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
                         ),
                       ),
+                      const SizedBox(width: 6),
+                      Icon(
+                        expanded ? Icons.expand_less : Icons.expand_more,
+                        size: 20,
+                        color: AppTheme.slateBlue,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (expanded)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Divider(height: 10),
+                    Text(
+                      data['checkpoint'] as String,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.slateBlue,
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('PASS'),
+                          selected: status == 'OK',
+                          onSelected: (_) => _setPostureStatus(phase, 'OK'),
+                          materialTapTargetSize: MaterialTapTargetSize.padded,
+                          selectedColor: AppTheme.iceBlue,
+                        ),
+                        ChoiceChip(
+                          label: const Text('REVIEW'),
+                          selected: status == 'CHECK',
+                          onSelected: (_) => _setPostureStatus(phase, 'CHECK'),
+                          materialTapTargetSize: MaterialTapTargetSize.padded,
+                          selectedColor: AppTheme.iceBlue,
+                        ),
+                      ],
+                    ),
+                    const Text(
+                      'Coaching cue',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.navyBlue,
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final cue in _reasonMatrix[phase] ?? const <String>[])
+                          ChoiceChip(
+                            label: Text(cue),
+                            selected: reason == cue,
+                            onSelected: (_) => _setPostureReason(phase, cue),
+                            materialTapTargetSize: MaterialTapTargetSize.padded,
+                            selectedColor: AppTheme.iceBlue,
+                          ),
+                      ],
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: AppTheme.iceBlue,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: AppTheme.lightBlue),
-                ),
-                child: Text(
-                  '$okCount/$totalCount ALIGNED • $scorePercent%',
-                  style: const TextStyle(
-                    fontSize: 9,
-                    fontWeight: FontWeight.w800,
-                    color: AppTheme.navyBlue,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Systematic kinetic chain breakdown from initial stance to ball impact & finish.',
-            style: TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
-          ),
-          const SizedBox(height: 12),
-
-          // Horizontal Phase Category Filter Pills
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: _postureCategories.map((cat) {
-                final isSelected = _selectedCategory == cat;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: InkWell(
-                    onTap: () => setState(() => _selectedCategory = cat),
-                    borderRadius: BorderRadius.circular(6),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: isSelected ? AppTheme.navyBlue : const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: isSelected ? AppTheme.navyBlue : const Color(0xFFE2E8F0),
-                          width: 0.8,
-                        ),
-                      ),
-                      child: Text(
-                        cat,
-                        style: TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                          color: isSelected ? Colors.white : AppTheme.slateBlue,
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // Clean Structured Checklist Cards
-          ...filteredPhases.map((phase) {
-            final data = _postureVerification[phase]!;
-            final phaseLabel = data['phase'] as String? ?? 'Phase';
-            final checkpoint = data['checkpoint'] as String? ?? '';
-            final currentStatus = data['status'] as String? ?? 'PENDING';
-            final currentReason = data['reason'] as String?;
-            final reasons = _reasonMatrix[phase] ?? [];
-
-            final isOk = currentStatus == 'OK';
-            final isReview = currentStatus == 'CHECK';
-
-            return Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isOk ? const Color(0xFFE2E8F0) : const Color(0xFFCBD5E1),
-                  width: 0.9,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.02),
-                    blurRadius: 4,
-                    offset: const Offset(0, 1),
-                  ),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Checklist Header Item Row
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Phase step marker
-                        Container(
-                          margin: const EdgeInsets.only(top: 1),
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF1F5F9),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            phaseLabel,
-                            style: const TextStyle(
-                              fontSize: 8.5,
-                              fontWeight: FontWeight.w800,
-                              color: AppTheme.slateBlue,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-
-                        // Title + Checkpoint description
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                phase,
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppTheme.navyBlue,
-                                ),
-                              ),
-                              if (checkpoint.isNotEmpty) ...[
-                                const SizedBox(height: 1),
-                                Text(
-                                  checkpoint,
-                                  style: const TextStyle(
-                                    fontSize: 9.5,
-                                    color: AppTheme.slateBlue,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-
-                        // Segmented OK / CHECK Status Toggle
-                        Container(
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF1F5F9),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: const Color(0xFFE2E8F0), width: 0.8),
-                          ),
-                          padding: const EdgeInsets.all(2),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              // Pass / OK
-                              InkWell(
-                                onTap: () => _setPostureStatus(phase, 'OK'),
-                                borderRadius: BorderRadius.circular(4),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: isOk ? Colors.white : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(4),
-                                    boxShadow: isOk
-                                        ? [
-                                            BoxShadow(
-                                              color: Colors.black.withValues(alpha: 0.05),
-                                              blurRadius: 2,
-                                              offset: const Offset(0, 1),
-                                            ),
-                                          ]
-                                        : null,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.check_rounded,
-                                        size: 11,
-                                        color: isOk ? const Color(0xFF0F766E) : AppTheme.slateBlue,
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Text(
-                                        'PASS',
-                                        style: TextStyle(
-                                          fontSize: 9,
-                                          fontWeight: isOk ? FontWeight.w800 : FontWeight.w600,
-                                          color: isOk ? const Color(0xFF0F766E) : AppTheme.slateBlue,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 2),
-
-                              // Review / Check
-                              InkWell(
-                                onTap: () => _setPostureStatus(phase, 'CHECK'),
-                                borderRadius: BorderRadius.circular(4),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: isReview ? AppTheme.navyBlue : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(4),
-                                    boxShadow: isReview
-                                        ? [
-                                            BoxShadow(
-                                              color: AppTheme.navyBlue.withValues(alpha: 0.15),
-                                              blurRadius: 2,
-                                              offset: const Offset(0, 1),
-                                            ),
-                                          ]
-                                        : null,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.edit_note_rounded,
-                                        size: 11,
-                                        color: isReview ? Colors.white : AppTheme.slateBlue,
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Text(
-                                        'REVIEW',
-                                        style: TextStyle(
-                                          fontSize: 9,
-                                          fontWeight: isReview ? FontWeight.w800 : FontWeight.w600,
-                                          color: isReview ? Colors.white : AppTheme.slateBlue,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  // Divider
-                  const Divider(height: 1, thickness: 0.6, color: Color(0xFFF1F5F9)),
-
-                  // Granular Coaching Observation Chips
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Padding(
-                          padding: EdgeInsets.only(top: 4, right: 6),
-                          child: Text(
-                            'CUE:',
-                            style: TextStyle(
-                              fontSize: 8.5,
-                              fontWeight: FontWeight.w800,
-                              color: AppTheme.slateBlue,
-                              letterSpacing: 0.4,
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: Wrap(
-                            spacing: 5,
-                            runSpacing: 5,
-                            children: reasons.map((r) {
-                              final isSelected = currentReason == r;
-                              return InkWell(
-                                onTap: () => _setPostureReason(phase, r),
-                                borderRadius: BorderRadius.circular(6),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: isSelected ? const Color(0xFF0B1F3A) : const Color(0xFFF8FAFC),
-                                    borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(
-                                      color: isSelected ? const Color(0xFF0B1F3A) : const Color(0xFFE2E8F0),
-                                      width: 0.8,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (isSelected) ...[
-                                        const Icon(Icons.check_circle_rounded, size: 9, color: HexgenColors.voltGreen),
-                                        const SizedBox(width: 3),
-                                      ],
-                                      Text(
-                                        r,
-                                        style: TextStyle(
-                                          fontSize: 9,
-                                          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                                          color: isSelected ? Colors.white : AppTheme.slateBlue,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -2109,88 +2025,141 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
   Widget _buildMistakePinpointingSection() {
     final flawedCount = _jointFlags.values.where((s) => s == 'FLAW').length;
     final watchCount = _jointFlags.values.where((s) => s == 'WATCH').length;
+    const upperBodyJoints = [
+      'Head Position',
+      'Leading Elbow',
+      'Bottom Wrist',
+      'Shoulder Plane',
+      'Bat Face Presentation',
+    ];
+    const lowerKineticJoints = [
+      'Front Knee Flexion',
+      'Back Foot Pivot',
+      'Hip Rotation',
+    ];
 
-    // Grouping into Upper Body & Lower Kinetic Chain
-    final upperBodyJoints = ['Head Position', 'Leading Elbow', 'Bottom Wrist', 'Shoulder Plane', 'Bat Face Presentation'];
-    final lowerKineticJoints = ['Front Knee Flexion', 'Back Foot Pivot', 'Hip Rotation'];
-
-    Widget buildJointChip(String joint) {
+    Widget buildJointRow(String joint) {
       final status = _jointFlags[joint] ?? 'GOOD';
-      final isFlaw = status == 'FLAW';
-      final isWatch = status == 'WATCH';
+      final (statusText, statusColor, statusBackground) = switch (status) {
+        'GOOD' => ('ALIGNED', const Color(0xFF0F766E), const Color(0xFFECFDF5)),
+        'WATCH' => ('WATCH', const Color(0xFF92400E), const Color(0xFFFFF7E0)),
+        _ => ('FLAW', const Color(0xFFBE123C), const Color(0xFFFFF1F2)),
+      };
 
-      Color indicatorColor;
-      String statusText;
-      if (status == 'GOOD') {
-        indicatorColor = const Color(0xFF0F766E);
-        statusText = 'ALIGNED';
-      } else if (isWatch) {
-        indicatorColor = const Color(0xFFD97706);
-        statusText = 'WATCH';
-      } else {
-        indicatorColor = const Color(0xFFBE123C);
-        statusText = 'FLAW';
+      void cycleStatus() {
+        setState(() {
+          if (status == 'GOOD') {
+            _jointFlags[joint] = 'WATCH';
+            _notesCtrl.text +=
+                '\n• Joint Focus ($joint): Needs subtle monitoring during stance.';
+          } else if (status == 'WATCH') {
+            _jointFlags[joint] = 'FLAW';
+            _notesCtrl.text +=
+                '\n• Joint Flaw ($joint): Pronounced error detected at impact.';
+          } else {
+            _jointFlags[joint] = 'GOOD';
+          }
+        });
       }
 
-      return InkWell(
-        onTap: () {
-          setState(() {
-            if (status == 'GOOD') {
-              _jointFlags[joint] = 'WATCH';
-              _notesCtrl.text += '\n• Joint Focus ($joint): Needs subtle monitoring during stance.';
-            } else if (status == 'WATCH') {
-              _jointFlags[joint] = 'FLAW';
-              _notesCtrl.text += '\n• Joint Flaw ($joint): Pronounced error detected at impact.';
-            } else {
-              _jointFlags[joint] = 'GOOD';
-            }
-          });
-        },
-        borderRadius: BorderRadius.circular(8),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            color: (isFlaw || isWatch) ? const Color(0xFFF8FAFC) : Colors.white,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: isFlaw
-                  ? const Color(0xFFFDA4AF)
-                  : (isWatch ? const Color(0xFFFDE68A) : const Color(0xFFE2E8F0)),
-              width: 0.8,
+      return Semantics(
+        label: joint,
+        value: statusText,
+        button: true,
+        onTap: cycleStatus,
+        excludeSemantics: true,
+        child: Material(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: const BorderSide(color: AppTheme.cardBorderColor),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: cycleStatus,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 56),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      flex: 2,
+                      child: Text(
+                        joint,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.navyBlue,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: statusBackground,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Text(
+                            statusText,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: statusColor,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 5.5,
-                height: 5.5,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: indicatorColor,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                joint,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.navyBlue,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                statusText,
-                style: TextStyle(
-                  fontSize: 8.5,
-                  fontWeight: FontWeight.w800,
-                  color: indicatorColor,
-                ),
-              ),
-            ],
-          ),
         ),
+      );
+    }
+
+    Widget buildJointGroup(String label, List<String> joints) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: AppTheme.slateBlue,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const gap = 8.0;
+              final width = constraints.maxWidth >= 520
+                  ? (constraints.maxWidth - gap) / 2
+                  : constraints.maxWidth;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (final joint in joints)
+                    if (_jointFlags.containsKey(joint))
+                      SizedBox(width: width, child: buildJointRow(joint)),
+                ],
+              );
+            },
+          ),
+        ],
       );
     }
 
@@ -2199,109 +2168,63 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Expanded(
-                child: Row(
-                  children: [
-                    Icon(Icons.accessibility_new_rounded, size: 16, color: AppTheme.electricBlue),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'POINT OUT MISTAKES (KEY JOINTS)',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
-                          color: AppTheme.navyBlue,
-                          letterSpacing: 0.3,
-                        ),
-                      ),
-                    ),
-                  ],
+              Icon(
+                Icons.accessibility_new_rounded,
+                size: 20,
+                color: AppTheme.electricBlue,
+              ),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'POINT OUT MISTAKES (KEY JOINTS)',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.navyBlue,
+                  ),
                 ),
               ),
-              if (flawedCount > 0 || watchCount > 0) ...[
-                const SizedBox(width: 8),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (flawedCount > 0)
-                      Container(
-                        margin: const EdgeInsets.only(right: 6),
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: const Color(0xFFE2E8F0)),
-                        ),
-                        child: Text(
-                          '$flawedCount FLAWS',
-                          style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: Color(0xFFBE123C)),
-                        ),
-                      ),
-                    if (watchCount > 0)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: const Color(0xFFE2E8F0)),
-                        ),
-                        child: Text(
-                          '$watchCount WATCH',
-                          style: const TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: Color(0xFFD97706)),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
           const Text(
-            'Tap joint chips to toggle biomechanical state: ALIGNED ➔ WATCH ➔ FLAW',
-            style: TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w500),
+            'Tap a joint to change its status: Aligned → Watch → Flaw.',
+            style: TextStyle(fontSize: 13, color: AppTheme.slateBlue),
           ),
-          const SizedBox(height: 12),
-
-          // Upper Body Kinetic Chain
-          const Row(
-            children: [
-              Text(
-                'UPPER BODY & BLADE PATH',
-                style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: AppTheme.slateBlue, letterSpacing: 0.4),
-              ),
-              SizedBox(width: 6),
-              Expanded(child: Divider(height: 1, thickness: 0.6, color: Color(0xFFF1F5F9))),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: upperBodyJoints.where((j) => _jointFlags.containsKey(j)).map(buildJointChip).toList(),
-          ),
-          const SizedBox(height: 12),
-
-          // Lower Kinetic Chain & Base
-          const Row(
-            children: [
-              Text(
-                'LOWER BASE & TORQUE',
-                style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: AppTheme.slateBlue, letterSpacing: 0.4),
-              ),
-              SizedBox(width: 6),
-              Expanded(child: Divider(height: 1, thickness: 0.6, color: Color(0xFFF1F5F9))),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: lowerKineticJoints.where((j) => _jointFlags.containsKey(j)).map(buildJointChip).toList(),
-          ),
+          if (flawedCount > 0 || watchCount > 0) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                if (flawedCount > 0)
+                  Text(
+                    '$flawedCount FLAWS',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFBE123C),
+                    ),
+                  ),
+                if (watchCount > 0)
+                  Text(
+                    '$watchCount WATCH',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF92400E),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 14),
+          buildJointGroup('UPPER BODY & BLADE PATH', upperBodyJoints),
+          const SizedBox(height: 14),
+          buildJointGroup('LOWER BASE & TORQUE', lowerKineticJoints),
         ],
       ),
     );
@@ -2726,102 +2649,194 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
     );
   }
 
-  // ── Suggested Shots for this Ball (Complete 18-Shot Matrix) ───────────────
   Widget _buildSuggestedShotsSection() {
+    final shotGroups = <String, List<String>>{};
+    for (final shot in _shotMatrix) {
+      final category = switch (shot) {
+        'Straight Drive' || 'Cover Drive' || 'On Drive' ||
+        'Square Drive' || 'Defense' => 'Drives & defense',
+        'Square Cut' || 'Upper Cut' || 'Pull Shot' || 'Hook' =>
+          'Cuts & short ball',
+        'Sweep' || 'Reverse Sweep' || 'Paddle Sweep' || 'Slog Sweep' =>
+          'Sweeps',
+        'Flick' || 'Leg Glance' || 'Scoop' || 'Dil-Scoop' || 'Switch Hit' =>
+          'Touch & innovation',
+        _ => 'Other shots',
+      };
+      shotGroups.putIfAbsent(category, () => []).add(shot);
+    }
+
     return HexgenCard(
       hasGlow: true,
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
-                children: [
-                  Icon(Icons.sports_cricket_rounded, size: 16, color: AppTheme.electricBlue),
-                  SizedBox(width: 8),
-                  Text(
-                    'RECOMMENDED SHOT SELECTION',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w900,
-                      color: AppTheme.navyBlue,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                ],
+              Icon(
+                Icons.sports_cricket_rounded,
+                size: 20,
+                color: AppTheme.electricBlue,
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: AppTheme.iceBlue,
-                  borderRadius: BorderRadius.circular(8),
-                ),
+              SizedBox(width: 8),
+              Expanded(
                 child: Text(
-                  '${_selectedShots.length} Selected',
-                  style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: AppTheme.electricBlue),
+                  'RECOMMENDED SHOT SELECTION',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.navyBlue,
+                  ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
           const Text(
-            'Tap shots suited for this length/line. Coaching cues will auto-populate into your notes.',
-            style: TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w600),
+            'Choose shots that suit this ball’s line and length. Their '
+            'coaching cues are added to your notes.',
+            style: TextStyle(fontSize: 13, color: AppTheme.slateBlue),
           ),
-          const SizedBox(height: 12),
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: _shotMatrix.map((shot) {
-              final isSelected = _selectedShots.contains(shot);
-              return InkWell(
-                onTap: () => _toggleShot(shot),
-                borderRadius: BorderRadius.circular(8),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    gradient: isSelected ? AppTheme.primaryCtaGradient : null,
-                    color: isSelected ? null : Colors.white,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: isSelected ? Colors.transparent : AppTheme.cardBorderColor,
-                    ),
-                    boxShadow: isSelected
-                        ? [
-                            BoxShadow(
-                              color: AppTheme.electricBlue.withValues(alpha: 0.3),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ]
-                        : null,
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: AppTheme.iceBlue,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (isSelected) ...[
-                        const Icon(Icons.check_rounded, size: 12, color: Colors.white),
-                        const SizedBox(width: 4),
-                      ],
-                      Text(
-                        shot,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: isSelected ? FontWeight.w900 : FontWeight.w700,
-                          color: isSelected ? Colors.white : AppTheme.navyBlue,
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    '${_selectedShots.length} Selected',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.navyBlue,
+                    ),
                   ),
                 ),
-              );
-            }).toList(),
+              ),
+              TextButton(
+                // Keep auto-populated notes, as individual deselection does.
+                onPressed: _selectedShots.isEmpty
+                    ? null
+                    : () => setState(_selectedShots.clear),
+                child: const Text('Clear selection'),
+              ),
+            ],
           ),
+          const Divider(height: 12, color: AppTheme.cardBorderColor),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const gap = 12.0;
+              final groupWidth = constraints.maxWidth >= 600
+                  ? (constraints.maxWidth - gap) / 2
+                  : constraints.maxWidth;
+              return Wrap(
+                spacing: gap,
+                runSpacing: 4,
+                children: [
+                  for (final group in shotGroups.entries)
+                    SizedBox(
+                      width: groupWidth,
+                      child: _buildShotGroup(group.key, group.value),
+                    ),
+                ],
+              );
+            },
+          ),
+          if (_selectedShots.isNotEmpty) ...[
+            const Divider(height: 12, color: AppTheme.cardBorderColor),
+            ExpansionTile(
+              key: const PageStorageKey<String>('selected-shot-cues'),
+              dense: true,
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              shape: const Border(),
+              collapsedShape: const Border(),
+              title: const Text(
+                'Coaching cues for selected shots',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: AppTheme.navyBlue,
+                ),
+              ),
+              children: [
+                for (final shot in _selectedShots)
+                  if (_shotCues[shot] case final cue?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(
+                              text: '$shot · ',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            TextSpan(text: cue),
+                          ],
+                        ),
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: AppTheme.slateBlue,
+                        ),
+                      ),
+                    ),
+              ],
+            ),
+          ],
         ],
       ),
+    );
+  }
+
+  Widget _buildShotGroup(String title, List<String> shots) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(
+            title,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              color: AppTheme.navyBlue,
+            ),
+          ),
+        ),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final shot in shots)
+              FilterChip(
+                label: Text(shot),
+                selected: _selectedShots.contains(shot),
+                onSelected: (_) => _toggleShot(shot),
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+                backgroundColor: Colors.white,
+                selectedColor: AppTheme.iceBlue,
+                checkmarkColor: AppTheme.navyBlue,
+                labelStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.navyBlue,
+                ),
+              ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -3329,10 +3344,7 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
     );
   }
 
-  // ── Practice Drill Selection & YouTube Reference Video ─────────────────────
-  Widget _buildDrillSelectionCard() {
-    final drills = DemoState().drillsLibrary;
-
+  Widget _buildVideoReferenceCard() {
     return HexgenCard(
       hasGlow: true,
       padding: const EdgeInsets.all(16),
@@ -3341,187 +3353,55 @@ class _CoachFeedbackStudioScreenState extends State<CoachFeedbackStudioScreen> {
         children: [
           const Row(
             children: [
-              Icon(Icons.fitness_center_rounded, size: 16, color: AppTheme.electricBlue),
+              Icon(
+                Icons.smart_display_rounded,
+                size: 18,
+                color: AppTheme.electricBlue,
+              ),
               SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'ASSIGN DRILL & YOUTUBE TUTORIAL',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  'YOUTUBE TUTORIAL',
                   style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w900,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
                     color: AppTheme.navyBlue,
-                    letterSpacing: 0.5,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          const Text(
-            'Drill and tutorial video link will be dispatched directly to athlete dashboard',
-            style: TextStyle(fontSize: 10.5, color: AppTheme.slateBlue, fontWeight: FontWeight.w600),
-          ),
           const SizedBox(height: 12),
-
-          // Drill Preset Dropdown
-          const Text(
-            'SELECT DRILL PRESET',
-            style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
-          ),
-          const SizedBox(height: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF8FAFC),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppTheme.cardBorderColor),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: _selectedDrill != null && drills.any((d) => d.title == _selectedDrill)
-                    ? _selectedDrill
-                    : null,
-                hint: const Text(
-                  'Choose preset drill (optional)',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.slateBlue),
-                ),
-                isExpanded: true,
-                items: drills.map((d) {
-                  return DropdownMenuItem<String>(
-                    value: d.title,
-                    child: Text(
-                      '${d.title} (${d.reps})',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.navyBlue),
-                    ),
-                  );
-                }).toList(),
-                onChanged: (val) {
-                  if (val != null) {
-                    setState(() {
-                      _selectedDrill = val;
-                      _drillCtrl.text = val;
-                      final match = drills.firstWhere((d) => d.title == val, orElse: () => drills.first);
-                      if (match.youtubeUrl != null && match.youtubeUrl!.isNotEmpty) {
-                        _youtubeUrlCtrl.text = match.youtubeUrl!;
-                      }
-                    });
-                  }
-                },
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          // Custom / Editable Drill Routine
-          const Text(
-            'RECOMMENDED DRILL ROUTINE',
-            style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: AppTheme.navyBlue),
-          ),
-          const SizedBox(height: 6),
-          TextField(
-            controller: _drillCtrl,
-            maxLines: 2,
-            decoration: InputDecoration(
-              hintText: 'Enter custom drill or reps (e.g., 3x20 shadow footwork steps)...',
-              filled: true,
-              fillColor: const Color(0xFFF8FAFC),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: AppTheme.cardBorderColor),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: AppTheme.cardBorderColor),
-              ),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            ),
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.navyBlue),
-          ),
-          const SizedBox(height: 14),
-
-          // YouTube Video Reference URL Field
-          const Text(
-            'YOUTUBE VIDEO DEMONSTRATION LINK',
-            style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: Color(0xFFDC2626)),
-          ),
-          const SizedBox(height: 6),
           TextField(
             controller: _youtubeUrlCtrl,
-            onChanged: (_) => setState(() {}),
+            keyboardType: TextInputType.url,
             decoration: InputDecoration(
+              labelText: 'YouTube video link',
               hintText: 'https://youtube.com/watch?v=... (optional)',
-              filled: true,
-              fillColor: const Color(0xFFFEF2F2),
-              prefixIcon: const Icon(Icons.smart_display_rounded, color: Color(0xFFDC2626), size: 18),
               suffixIcon: IconButton(
-                icon: const Icon(Icons.paste_rounded, color: Color(0xFFDC2626), size: 18),
+                icon: const Icon(Icons.paste_rounded),
                 tooltip: 'Paste URL',
                 onPressed: () async {
-                  final data = await Clipboard.getData('text/plain');
-                  if (data?.text != null) {
-                    setState(() => _youtubeUrlCtrl.text = data!.text!);
+                  final data = await Clipboard.getData(Clipboard.kTextPlain);
+                  final url = data?.text?.trim();
+                  if (mounted && url != null && url.isNotEmpty) {
+                    _youtubeUrlCtrl.text = url;
                   }
                 },
               ),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFFECACA))),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFFECACA))),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFDC2626), width: 1.5)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             ),
-            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppTheme.navyBlue),
           ),
-          if (_youtubeUrlCtrl.text.trim().isNotEmpty) ...[
-            const SizedBox(height: 8),
-            // Video Preview Chip
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppTheme.cardBorderColor),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFEF2F2),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(Icons.play_circle_fill_rounded, color: Color(0xFFDC2626), size: 18),
-                  ),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Video Tutorial Stream Available',
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppTheme.navyBlue),
-                        ),
-                        Text(
-                          'Athlete can watch breakdown right inside their review card',
-                          style: TextStyle(fontSize: 9.5, color: AppTheme.slateBlue),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFDC2626),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: const Text('ATTACHED', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: Colors.white)),
-                  ),
-                ],
-              ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _videoNoteCtrl,
+            minLines: 2,
+            maxLines: 4,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(
+              labelText: 'Video note (optional)',
+              hintText: 'Why are you sharing this video?',
             ),
-          ],
+          ),
         ],
       ),
     );

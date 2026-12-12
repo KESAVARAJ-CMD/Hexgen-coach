@@ -199,6 +199,31 @@ class ReviewApi {
         'Authorization': 'Bearer ${accessToken.trim()}',
       };
 
+  Future<CoachNotificationPage> fetchCoachNotifications(String token) async {
+    final response = await _httpClient.get(
+      Uri.parse(host).resolve('/api/v1/coach/notifications'),
+      headers: _bearerHeaders(token),
+    ).timeout(const Duration(seconds: 12));
+    final body = _decode(response);
+    if (body is! Map || body['items'] is! List) {
+      throw const ReviewApiException('Invalid notification list.');
+    }
+    final items = (body['items'] as List)
+        .cast<Map<String, dynamic>>()
+        .map(CoachNotification.fromJson)
+        .toList();
+    return CoachNotificationPage(items, body['unread_count'] as int);
+  }
+
+  Future<void> markCoachNotificationRead(String token, String id) async {
+    final path = '/api/v1/coach/notifications/${Uri.encodeComponent(id)}/read';
+    final response = await _httpClient.put(
+      Uri.parse(host).resolve(path),
+      headers: _bearerHeaders(token),
+    ).timeout(const Duration(seconds: 12));
+    _decode(response);
+  }
+
   /// Submit a Coach Sign-Up application to Admin Panel
   /// (`POST /api/v1/coach-applications`).
   ///
@@ -282,7 +307,9 @@ class ReviewApi {
             headers: _jsonHeaders,
             body: jsonEncode({
               'phone': trimmedPhone,
+              'mobile_number': trimmedPhone,
               'pin': trimmedPin,
+              'password': trimmedPin,
             }),
           )
           .timeout(const Duration(seconds: 12));
@@ -1197,6 +1224,32 @@ class ApprovedCoachSummary {
   final String? subscriptionExpiresOn;
   final int? sessionsRemaining;
   final int? subscriptionPrice;
+}
+
+class CoachNotificationPage {
+  const CoachNotificationPage(this.items, this.unreadCount);
+
+  final List<CoachNotification> items;
+  final int unreadCount;
+}
+
+class CoachNotification {
+  const CoachNotification(this.id, this.title, this.message, this.isRead, this.eventType);
+
+  factory CoachNotification.fromJson(Map<String, dynamic> json) =>
+      CoachNotification(
+        json['id'].toString(),
+        json['title'] as String,
+        json['message'] as String,
+        json['is_read'] == true,
+        json['event_type'] as String?,
+      );
+
+  final String id;
+  final String title;
+  final String message;
+  final bool isRead;
+  final String? eventType;
 }
 
 class CoachReviewRequest {
